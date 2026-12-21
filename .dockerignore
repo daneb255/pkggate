@@ -1,0 +1,7 @@
+# Allow only files required by the Dockerfile.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/**
+!config/**

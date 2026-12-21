@@ -1,94 +1,71 @@
 # Quick Start
 
-Get pkggate running and protecting your installs in under 5 minutes.
-
----
-
 ## 1. Start pkggate
 
-=== "Docker Compose"
+=== "Compose"
 
     ```bash
-    docker compose up
+    docker compose up --build
     ```
 
-=== "Docker"
+=== "Prebuilt image"
 
     ```bash
-    docker run -p 8080:8080 ghcr.io/daneb255/pkggate:latest
+    docker run --rm \
+      -p 127.0.0.1:8080:8080 \
+      -v pkggate-data:/app/data \
+      ghcr.io/daneb255/pkggate:latest
     ```
 
-=== "Source"
+=== "Source (Python 3.14+)"
 
     ```bash
     pip install -e ".[dev]"
-    python -m pkggate
+    make run
     ```
 
-pkggate is now listening on `http://localhost:8080`.
+The first start downloads the public npm and PyPI OSV bundles. Wait for startup to finish before installing packages.
 
----
-
-## 2. Point npm at pkggate
+## 2. Route npm through pkggate
 
 ```bash
-echo "registry=http://localhost:8080/" > ~/.npmrc
-
-# Clear the cache once — npm bypasses the proxy for cached tarballs
+# Clear once if npm previously cached packages outside the proxy.
 npm cache clean --force
-
-npm install express
+npm install --registry=http://127.0.0.1:8080/ express
 ```
 
-You should see `[pkggate] allow express@...` in the proxy logs.
+To persist the registry for a project, set `registry=http://127.0.0.1:8080/` in its `.npmrc`.
 
----
-
-## 3. Point pip at pkggate
-
-=== "Command line"
-
-    ```bash
-    pip config set global.index-url http://localhost:8080/simple/
-    pip install requests
-    ```
-
-=== "pip.conf"
-
-    ```ini
-    [global]
-    index-url = http://localhost:8080/simple/
-    ```
-
----
-
-## 4. Verify a block
-
-Install a known-safe test package to confirm the proxy is intercepting requests, then check the audit log:
+## 3. Route pip through pkggate
 
 ```bash
-tail -f audit.log | jq .
+pip install --index-url=http://127.0.0.1:8080/simple/ requests
 ```
 
-Each line is a JSON object:
+Or set `global.index-url` in `pip.conf`:
 
-```json
-{"ts":"2026-04-20T10:12:03Z","action":"allow","package":"express","version":"4.18.2","rule":null,"source":null}
+```ini
+[global]
+index-url = http://127.0.0.1:8080/simple/
 ```
 
-A malicious package would show:
+## 4. Verify
 
-```json
-{"ts":"2026-04-20T10:12:03Z","action":"block","package":"passports-js","version":"0.0.1","rule":"block_malicious","source":"MAL-2024-88"}
+```bash
+curl http://127.0.0.1:8080/-/pkggate/health
 ```
 
----
+Expected response: `{"status":"ok"}`.
 
----
+Inspect decisions in `audit.log` for source installs or `/app/data/audit.log` in the container:
 
-## Use in CI/CD (GitHub Actions)
+```bash
+jq 'select(.action == "block")' audit.log
+```
 
-Run pkggate as a service container so installs are protected in CI, then generate an SBOM with [unravel-sbom](https://github.com/daneb255/unravel-sbom) for continuous monitoring:
+Every event includes `ecosystem`, `package`, `version`, `rule`, `reason`, `source`, `request_kind` and `client_ip`. See [Audit Log](audit-log.md) for the complete schema.
+
+## GitHub Actions example
 
 ```yaml
 services:
@@ -98,40 +75,27 @@ services:
       - 8080:8080
 
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v6
 
-  - name: Install dependencies via pkggate
+  - name: Wait for pkggate
+    run: curl --fail --retry 30 --retry-connrefused --retry-delay 2 \
+      http://127.0.0.1:8080/-/pkggate/health
+
+  - name: Install npm dependencies through pkggate
     env:
-      npm_config_registry: http://localhost:8080/
+      npm_config_registry: http://127.0.0.1:8080/
     run: npm ci
 
-  - name: Generate and upload SBOM
+  - name: Install Python dependencies through pkggate
     env:
-      DTRACK_URL: ${{ secrets.DTRACK_URL }}
-      DTRACK_API_KEY: ${{ secrets.DTRACK_API_KEY }}
-    run: |
-      pip install unravel-sbom
-      unravel-sbom scan . -f cyclonedx \
-        --dtrack-project "${{ github.repository }}" \
-        --dtrack-version "${{ github.ref_name }}" \
-        --dtrack-wait
-```
-
-This gives you two layers of protection in every CI run: pkggate blocks malicious packages at install time; unravel-sbom inventories everything that made it in and uploads it to Dependency-Track for continuous CVE monitoring.
-
-For PyPI projects, swap the install step:
-
-```yaml
-  - name: Install dependencies via pkggate
-    env:
-      PIP_INDEX_URL: http://localhost:8080/simple/
+      PIP_INDEX_URL: http://127.0.0.1:8080/simple/
     run: pip install -r requirements.txt
 ```
 
----
+Use separate jobs or remove the irrelevant install step for your ecosystem. The service is ephemeral; mount a volume if you need to retain its audit log or mirror.
 
 ## Next steps
 
-- [Policy Engine](policy.md) — tune which packages are blocked and why.
-- [Configuration](configuration.md) — environment variables for the OSV mirror and proxy settings.
-- [Audit Log](audit-log.md) — integrate audit events with your SIEM or log pipeline.
+- [Configuration](configuration.md) — all environment variables.
+- [Policy Engine](policy.md) — rules and fail-closed behavior.
+- [Threat Intelligence](threat-intel.md) — mirror freshness and live-CVSS privacy trade-off.

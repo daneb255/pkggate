@@ -1,48 +1,47 @@
 # Threat Intelligence
 
-pkggate uses [OSV.dev](https://osv.dev/) as its primary threat-intelligence source, operated as a local mirror to keep installs fast and your dependency graph private.
+pkggate uses [OSV.dev](https://osv.dev/) through a local full-bundle mirror, with an optional live API fallback.
 
----
+## Local mirror
 
-## Local OSV mirror
+At startup pkggate downloads the npm and PyPI `all.zip` bundles from Google Cloud Storage, extracts `MAL-*` advisories and indexes exact versions and ranges in SQLite. A background task refreshes each full snapshot at `PKGGATE_MIRROR_REFRESH_SECONDS` (default: one hour).
 
-At startup, pkggate downloads each ecosystem's OSV bundle from Google Cloud Storage:
+Each refresh **replaces** the ecosystem snapshot. Withdrawn advisories disappear and identical refreshes do not duplicate range rows. The derived schema is rebuilt automatically when its version changes.
 
+Range handling respects the OSV range type:
+
+- `SEMVER` uses semantic-version precedence, including prereleases.
+- PyPI `ECOSYSTEM` ranges use PEP 440 via `packaging.version`.
+- Disjoint `introduced`/`fixed`/`last_affected` intervals remain separate.
+- Invalid versions or boundaries produce a degraded verdict instead of a false clean result.
+
+!!! note "Resource limits"
+    Bundles are streamed to a bounded temporary file instead of being buffered in memory. Defaults cap each download at 2 GiB, each zip member at 64 MiB, archives at 1,000,000 members, compression ratio at 1000:1 and the aggregate uncompressed size of all parsed MAL records at 2 GiB per bundle. Malformed MAL JSON or exceeded limits mark the affected ecosystem unready instead of silently skipping evidence. Configure these with `PKGGATE_OSV_DOWNLOAD_MAX_BYTES`, `PKGGATE_OSV_MEMBER_MAX_BYTES`, `PKGGATE_OSV_MAX_MEMBERS`, `PKGGATE_OSV_MAX_COMPRESSION_RATIO` and `PKGGATE_OSV_TOTAL_RECORD_MAX_BYTES`.
+
+Zip parsing and JSON decoding run in a worker thread and stream records through a temporary JSONL spool into the SQLite writer transaction. Large bundles therefore neither block the event loop nor materialize as an in-memory list.
+
+## Failure and freshness behavior
+
+- If only some bundles fail during initial startup or a later refresh, successful ecosystems remain usable; each failed ecosystem is marked **unready**.
+- Only a total bundle failure during initial startup triggers the live-only fallback.
+- An unready ecosystem uses live OSV when a live client is available. Otherwise `fail_closed: true` blocks the lookup and `false` returns an unknown/allow verdict.
+- Invalid range data follows the same degraded path rather than silently reporting clean.
+
+Lookups run in a single SQLite read transaction so exact-version and range queries share one snapshot. Every refresh bumps a per-ecosystem generation; a read whose snapshot was overtaken by a concurrent commit re-checks the generation and returns a degraded verdict instead of a stale `clean`. Positive malicious evidence from a real snapshot still wins during such a race (the safe direction).
+
+With a ready mirror and live fallback disabled, per-version intel lookups make **no outbound OSV calls**. Upstream registry downloads still occur as required by the proxy.
+
+## Live fallback and CVSS
+
+Set:
+
+```bash
+PKGGATE_LIVE_FALLBACK_ENABLED=true
 ```
-storage.googleapis.com/osv-vulnerabilities/<ecosystem>/all.zip
-```
 
-It extracts every `MAL-*` (malicious package) advisory and indexes them in a local SQLite database partitioned by ecosystem. A background task refreshes each bundle on the interval configured by `PKGGATE_MIRROR_REFRESH_SECONDS` (default: 1 hour). If one bundle fails to refresh, the others continue unaffected.
+The live client is then queried for versions the mirror considers clean and for unready/degraded mirror results. Versions already known to be malicious short-circuit without a live call.
 
-**Benefits of the local mirror:**
+Live OSV responses can include `MAL-*`, `GHSA-*`, `CVE-*` and other advisories. CVSS v2/v3/v4 vectors are parsed and the highest base score is stored on the verdict. `max_cvss_score` evaluates that score independently of `block_malicious`. Responses are limited by `PKGGATE_OSV_RESPONSE_MAX_BYTES` (1 MiB by default), and successful verdicts are cached for `intel_cache_ttl` seconds; malformed or oversized responses follow the degraded path and are not cached.
 
-- **Zero outbound calls on the hot path** — per-version lookups hit the local DB only.
-- **Fast installs** — no network round-trip to OSV on every `npm install` or `pip install`.
-- **Privacy** — your dependency graph never leaves your infrastructure.
-
----
-
-## Live fallback
-
-Set `PKGGATE_LIVE_FALLBACK_ENABLED=true` to also query the OSV API for versions the local mirror considers clean. This catches advisories published since the last bundle refresh.
-
-When enabled, the live API is only called for versions that passed the local mirror check — it is **never** called for versions already known to be malicious. Each lookup hits the OSV `/v1/query` endpoint directly.
-
-!!! note
-    The live fallback introduces outbound calls on the hot path. In environments with strict egress controls, leave it disabled and rely on the mirror's hourly refresh cycle instead.
-
----
-
-## Advisory coverage
-
-pkggate queries the OSV API for all advisories matching a package version. Two categories are actionable:
-
-| Advisory type | How pkggate uses it |
-| --- | --- |
-| `MAL-*` | Marks the package as **malicious** — blocked by `block_malicious: true` |
-| `GHSA-*`, `CVE-*`, and others | CVSS base scores are extracted and stored on the intel verdict — optionally blocked by `max_cvss_score` |
-
-CVSS v2 and v3 vectors are parsed from the `severity` field of each advisory. The highest score across all returned advisories is recorded. If it meets or exceeds the configured `max_cvss_score` threshold, the request is denied independently of the malicious flag.
-
-!!! note
-    The local OSV mirror indexes `MAL-*` advisories only. CVSS scores for non-malicious advisories come from the **live OSV API** (`/v1/query` endpoint). Enable `PKGGATE_LIVE_FALLBACK_ENABLED=true` to activate this path; without it, `max_cvss_score` only applies to packages that are also checked by the live API.
+!!! warning "Privacy and default configuration"
+    Live fallback reveals looked-up package names and versions to OSV.dev. The local mirror does not store non-MAL advisories or CVSS scores, so a CVSS threshold is ineffective without live intel. The shipped `config/policy.yaml` therefore sets `max_cvss_score: null`.

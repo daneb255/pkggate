@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>pkggate · Firewall overview</title>
+  <link rel="icon" href="/-/pkggate/ui/assets/pkggate-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/-/pkggate/ui/assets/app.css">
+  <script src="/-/pkggate/ui/assets/activity.js" defer></script>
+  <script src="/-/pkggate/ui/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/-/pkggate/ui/assets/pkggate-mark.svg" width="44" height="44" alt="" aria-hidden="true">
+      <div>
+        <span class="brand-name">pkggate</span>
+        <span class="brand-subtitle">Package firewall</span>
+      </div>
+    </div>
+    <div class="connection" id="connection" data-state="pending">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="connection-text">Connecting</span>
+    </div>
+    <span class="visually-hidden" id="announcer" role="status" aria-live="polite" aria-atomic="true"></span>
+  </header>
+
+  <main id="main-content" class="layout">
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">Operations / Overview</p>
+        <h1 id="page-title">Firewall overview</h1>
+        <p class="lede">Policy and package decisions from this pkggate process.</p>
+      </div>
+      <div class="version-block">
+        <span>Version</span>
+        <strong id="version">—</strong>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="Audit summary">
+      <div class="metric">
+        <span>Total decisions</span>
+        <strong id="count-total">0</strong>
+      </div>
+      <div class="metric">
+        <span>Allowed</span>
+        <strong id="count-allow" class="allow-text">0</strong>
+      </div>
+      <div class="metric">
+        <span>Blocked</span>
+        <strong id="count-block" class="block-text">0</strong>
+      </div>
+      <div class="metric">
+        <span>Block rate</span>
+        <strong id="block-rate">0%</strong>
+        <progress id="block-progress" max="100" value="0" aria-label="Percentage of blocked decisions"></progress>
+      </div>
+    </section>
+
+    <div class="content-grid">
+      <section class="panel activity-panel" aria-labelledby="activity-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Audit stream</p>
+            <h2 id="activity-title">Recent decisions</h2>
+          </div>
+          <div class="controls">
+            <label class="auto-label" for="auto-refresh">
+              <input type="checkbox" id="auto-refresh">
+              Auto refresh
+            </label>
+            <button id="refresh-button" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="activity-tools" aria-label="Decision filters">
+          <div class="field search-field">
+            <label for="activity-search">Search decisions</label>
+            <input
+              id="activity-search"
+              type="search"
+              placeholder="Package, version, rule or reason"
+              autocomplete="off"
+              aria-controls="activity-body"
+              aria-describedby="activity-search-note"
+            >
+          </div>
+          <div class="field">
+            <label for="activity-page-size">Rows per page</label>
+            <select id="activity-page-size" aria-controls="activity-body">
+              <option value="10" selected>10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+            </select>
+          </div>
+          <button id="activity-clear" class="button-secondary" type="button" disabled>Clear search</button>
+        </div>
+        <p class="section-note" id="activity-search-note">Filters apply locally to the latest 50 events; no additional audit data is loaded.</p>
+        <p class="section-note" id="last-updated">Waiting for the first update.</p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Recent audit events">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Decision</th>
+                <th scope="col">Ecosystem</th>
+                <th scope="col">Package</th>
+                <th scope="col">Rule</th>
+                <th scope="col">Reason</th>
+                <th scope="col">Request</th>
+              </tr>
+            </thead>
+            <tbody id="activity-body">
+              <tr id="activity-empty">
+                <td colspan="7" class="empty-state">Loading recent decisions…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <p class="section-note" id="activity-status" role="status" aria-live="polite" aria-atomic="true">Loading recent decisions…</p>
+          <div class="pagination-controls">
+            <button id="activity-previous" class="button-secondary" type="button" aria-controls="activity-body" disabled>Previous</button>
+            <span id="activity-page" aria-hidden="true">Page 1 of 1</span>
+            <button id="activity-next" class="button-secondary" type="button" aria-controls="activity-body" disabled>Next</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel policy-panel" aria-labelledby="policy-title">
+        <p class="eyebrow">Active configuration</p>
+        <h2 id="policy-title">Protection</h2>
+        <dl class="policy-list">
+          <div><dt>Fail closed</dt><dd id="policy-fail-closed">—</dd></div>
+          <div><dt>Malicious advisories</dt><dd id="policy-malicious">—</dd></div>
+          <div><dt>Minimum age</dt><dd id="policy-age">—</dd></div>
+          <div><dt>CVSS threshold</dt><dd id="policy-cvss">—</dd></div>
+          <div><dt>Repository URL</dt><dd id="policy-repository">—</dd></div>
+          <div><dt>Lifecycle scripts</dt><dd id="policy-lifecycle">—</dd></div>
+        </dl>
+
+        <h3 id="proxy-title">Proxy &amp; intelligence</h3>
+        <dl class="policy-list" aria-labelledby="proxy-title">
+          <div><dt>npm proxy</dt><dd id="proxy-npm">—</dd></div>
+          <div><dt>PyPI proxy</dt><dd id="proxy-pypi">—</dd></div>
+          <div><dt>Intel mode</dt><dd id="intel-mode">—</dd></div>
+        </dl>
+        <p class="privacy-note">Read-only. Metrics reset on restart; the JSONL audit file remains the durable record.</p>
+      </aside>
+    </div>
+  </main>
+
+  <footer>pkggate · self-hosted package firewall</footer>
+  <noscript><p class="noscript">JavaScript is required to load dashboard data.</p></noscript>
+</body>
+</html>

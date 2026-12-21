@@ -1,89 +1,47 @@
 # Architecture
 
-pkggate is a Python proxy server that intercepts package manager traffic, evaluates each request against threat intelligence and policy rules, and either forwards or blocks the request.
-
----
-
-## Request flow
-
-```
-Package Manager
-      |
-      v
-  pkggate proxy  (HTTP server, port 8080)
-      |
-      +---> Policy Engine  <--- policy.yaml (hot-reloaded)
-      |           |
-      |     OSV Mirror DB (SQLite)
-      |           |
-      |     [optional] OSV Live API
-      |
-      v
-  Upstream Registry (npmjs.com / pypi.org)
-      |
-      v
-  Package Manager  (tarball / metadata)
-```
-
----
+pkggate is an aiohttp proxy between package managers and upstream registries. Threat intel, policy and artifact integrity are evaluated before metadata or bytes are returned.
 
 ## Components
 
-### Proxy layer (`src/pkggate/proxy/`)
+| Component | Path | Responsibility |
+| --- | --- | --- |
+| Application wiring | `src/pkggate/app.py` | Routes, startup/cleanup, intel ownership and policy hot reload. |
+| npm proxy | `src/pkggate/proxy/npm.py` | Metadata filtering, tarball policy and npm integrity gates. |
+| PyPI proxy | `src/pkggate/proxy/pypi.py` | PEP 691 filtering, exact index binding and SHA-256 verification. |
+| Policy engine | `src/pkggate/policy/` | Strict YAML loading, rule precedence and ecosystem overrides. |
+| Threat intel | `src/pkggate/intel/` | Full-snapshot OSV mirror, live client and composite routing. |
+| Audit logger | `src/pkggate/audit/` | Locked JSON Lines decision records and bounded dashboard snapshots. |
+| Admin dashboard | `src/pkggate/ui/` | Optional read-only HTML UI, overview API, Basic Auth and rate limits. |
 
-Ecosystem-specific adapters that implement the registry protocol:
+## npm flow
 
-- **npm adapter** — implements the npm registry HTTP API. Intercepts metadata responses to strip malicious versions and tarball requests for a final pre-delivery check.
-- **PyPI adapter** — implements [PEP 691](https://peps.python.org/pep-0691/) Simple Repository JSON API. Intercepts the simple index to rewrite URLs and filter versions, and the file endpoint to verify integrity.
+1. `GET /<pkg>` fetches upstream metadata and evaluates every version.
+2. Denied versions are removed from `versions`, `time` and matching `dist-tags`; a replacement `latest` uses semver precedence.
+3. Existing `dist.tarball` URLs are rewritten through `PKGGATE_NPM_PUBLIC_BASE_URL` after validating upstream host, package and version. Unproxyable URLs remove the affected version rather than leaking a direct upstream link.
+4. Complete version manifests are cached for subsequent tarball requests.
+5. `GET /<pkg>/-/<file>.tgz` re-evaluates intel and policy. Direct requests fetch metadata when integrity or a manifest-dependent rule requires it.
+6. By default the tarball is buffered within the configured cap and verified against `dist.integrity` or legacy `shasum` before delivery.
 
-Each adapter is a plugin point — new ecosystems (Cargo, Maven, RubyGems) can be added without touching the core.
+Missing required metadata or integrity claims are rejected instead of bypassing the gate. Unknown or noncanonical npm routes return 404 without an upstream request unless `PKGGATE_NPM_PASS_THROUGH_ENABLED=true` is explicitly set; canonical metadata and tarball routes accept only GET/HEAD. Raw routes must be either the literal decoded identity or the exact canonical encoding emitted by pkggate (percent-hex case included), upstream URLs are rebuilt from validated package/SemVer components, and document/manifest names and versions must match exactly. Upstream redirects are rejected rather than followed, and request/response headers use explicit allowlists so credentials, cookies and redirect targets are not forwarded. Client compression negotiation is not relayed; upstream requests use `Accept-Encoding: identity`. Conditional headers and upstream validators are not applied to transformed metadata. Upstream cookies are never stored or replayed.
 
-### Policy engine (`src/pkggate/policy/`)
+## PyPI flow
 
-Evaluates a request against the configured rules in `config/policy.yaml`. Returns `(action, rule, source)` — `allow` or `block`, plus which rule triggered and the advisory ID if applicable.
+1. `GET /simple/<project>/` fetches the PEP 691 JSON index.
+2. Every entry must have a parseable filename matching the project and a URL that can be proxied through `/packages/`.
+3. Intel and policy run per file. `upload-time` feeds the package-age rule; denied entries are removed, while missing hashes are rejected at the download gate.
+4. Surviving entries are cached by **exact upstream path** together with project, version, SHA-256 and publication time, then rewritten through pkggate. Optional PEP 658 `core-metadata`/`data-dist-info-metadata` sidecar advertisements are removed because those sidecars are not proxied; clients fall back to the gated artifact, and direct sidecar requests fail closed.
+5. `GET /packages/<path>` repeats intel and policy. On a cache miss, pkggate prefetches the Simple index and requires an entry matching project, version and exact path.
+6. The file is downloaded within the buffer cap and verified against the indexed SHA-256 claim before delivery.
 
-The policy file is watched for changes and hot-reloaded without restarting the proxy.
+Unknown identities, wrong-project filenames, unproxyable URLs, missing index bindings and missing hashes do not fail open. PyPI upstream redirects are rejected with a controlled 502 instead of being followed; direct-file prefetch also fails closed on a redirect. HEAD responses carry no body and preserve GET entity headers, unsupported methods and malformed/unimplemented Simple prefixes cannot fall through to npm, and upstream cookies are never stored or replayed. Artifact failures return controlled 502 responses before headers are sent or abort an already-started stream. Verified PyPI GET/HEAD responses use `application/octet-stream`; verified HEAD downloads and hashes the complete artifact before returning headers.
 
-### OSV mirror (`src/pkggate/mirror/`)
+## Intel and policy lifecycle
 
-Downloads OSV advisory bundles from GCS, extracts `MAL-*` advisories, and stores them in a local SQLite database. A background task refreshes each ecosystem's bundle on the configured interval. Incremental updates mean only changed advisories are re-processed.
+The mirror stores full `MAL-*` snapshots. Refreshes stream bundles to bounded temporary files, parse them in a worker thread through a JSONL spool (aggregate byte budget included), replace stale data, track readiness per ecosystem and preserve disjoint/range-type semantics. Lookups use one SQLite read transaction plus a per-ecosystem generation counter, so a read overtaken by a concurrent commit degrades instead of returning a stale clean verdict. Partial failures leave healthy ecosystems ready; only total startup failure selects live-only mode. The composite source can route unready or clean results to live OSV and honors fail-closed for unknown ecosystems. CVSS v2/v3/v4 data is available only from live responses.
 
-### Audit logger (`src/pkggate/audit/`)
+Policy reloads are strictly validated. Invalid updates and a temporarily missing file keep the last known-good policy. Successful reloads atomically replace the engine policy and update the intel client's `fail_closed` setting.
 
-Appends a JSON Lines record to `audit.log` for every proxy decision.
+## Extending
 
----
-
-## Data flow: npm install
-
-1. `npm install express` sends `GET /express` to pkggate.
-2. pkggate fetches `https://registry.npmjs.org/express` upstream.
-3. For each version in the response, the policy engine checks the OSV mirror.
-4. Versions with `MAL-*` advisories are removed from the `versions` map.
-5. The filtered metadata is returned to `npm`.
-6. `npm` picks a version and requests `GET /express/-/express-4.18.2.tgz`.
-7. Policy is evaluated again (last-stop check).
-8. If clean, the tarball is proxied from upstream.
-9. Each decision is written to `audit.log`.
-
-## Data flow: pip install
-
-1. `pip install requests` sends `GET /simple/requests/` to pkggate.
-2. pkggate fetches the upstream Simple index.
-3. Policy is evaluated per file entry; denied versions are removed.
-4. Surviving file URLs are rewritten to point back through pkggate.
-5. `pip` selects a version and requests the rewritten file URL.
-6. pkggate re-evaluates policy, fetches the file upstream, verifies the SHA-256 hash, and streams it to `pip`.
-
----
-
-## Extending pkggate
-
-To add a new ecosystem adapter:
-
-1. Create a new module under `src/pkggate/proxy/`.
-2. Implement the upstream protocol (metadata + file endpoints).
-3. Call the policy engine for each version/file decision.
-4. Register the adapter's routes in the main application.
-
-The policy engine and OSV mirror are ecosystem-agnostic — the adapter only needs to map ecosystem-specific concepts (version strings, file hashes) onto the common `check(ecosystem, package, version)` interface.
+A new ecosystem requires a proxy module **and** explicit route/startup registration in `app.py`; there is no dynamic plugin loader. Adapters should map ecosystem versions and artifact hashes onto the common intel and policy interfaces, then add regression tests for metadata and direct-file gates.

@@ -1,22 +1,34 @@
 # Roadmap
 
-pkggate is an early-stage prototype. The core npm and PyPI proxy works end-to-end, but there is plenty left to build.
+pkggate is an early-stage prototype. Priorities are driven by correctness and security evidence rather than fixed dates.
 
----
+## Recently shipped
 
-## Near-term
+- Strict policy validation and last-known-good hot reload.
+- Full-snapshot OSV refreshes with readiness tracking, PEP 440 and disjoint-range handling.
+- Bounded bundle streaming, partial-failure isolation and fail-closed unknown ecosystems.
+- Snapshot-consistent mirror reads (read transaction + generation counter) and worker-thread bundle parsing with aggregate byte budgets.
+- Evidence-labeled threat model and reproducible real-client compatibility benchmarks with public raw results.
+- Bounded HTTP bodies, malformed-upstream handling and dynamic intel-cache TTL.
+- npm metadata/policy enforcement, proxy-rewritten tarball URLs and integrity verification on direct requests.
+- PyPI exact index binding, SHA-256 verification and `upload-time` age checks.
+- Read-only admin dashboard with token auth, rate limits and bounded audit metrics.
+- Blocking CI security/coverage gates, multi-architecture GHCR images, PyPI releases and package/image SBOMs.
 
-- **Hardened policy schema** — stricter validation, clearer error messages for misconfigured rules.
-- **Admin UI** — a small web dashboard for browsing and filtering the audit log.
-- **Pre-built container images** — automated multi-arch builds published to GHCR on each release.
-- **Helm chart** — first-class Kubernetes deployment.
+## Near-term hardening
+
+- Optional local CVSS/advisory storage to reduce dependence on live OSV queries.
+- Independent security review and validation of the threats documented in the threat model.
+- Authenticated proxy clients and first-class TLS/reverse-proxy deployment guidance.
+- OpenTelemetry/Prometheus exporter and persistent or shared dashboard metrics.
+- Helm chart and additional `systemd`/Nomad examples.
 
 ## Ecosystem expansion
 
-The proxy layer is designed as a plugin point. Planned adapters:
+New ecosystems require both an adapter and explicit application registration; there is no dynamic plugin loader yet.
 
 | Ecosystem | Status |
-|---|---|
+| --- | --- |
 | npm | Supported |
 | PyPI | Supported |
 | Cargo | Planned |
@@ -26,17 +38,8 @@ The proxy layer is designed as a plugin point. Planned adapters:
 
 ## Threat intelligence
 
-- **Additional intel sources** — integrate beyond OSV.dev (e.g., Socket, Snyk, GitHub Advisory Database).
-- **GHSA / CVE enforcement** — optionally block packages with known vulnerabilities (not just malicious ones). ✅ Shipped in v0.1.7 via `max_cvss_score`.
-- **Custom feeds** — allow organizations to plug in their own advisory feeds.
+- Additional opt-in intel sources and custom feeds.
+- High-availability/deployments with shared or external mirror storage.
+- SLSA provenance and in-toto attestations for release artifacts.
 
-## Deployment
-
-- `systemd` unit file and deployment guide for bare-metal / VM installs.
-- Nomad job spec.
-- Guidance for air-gapped environments (custom OSV bundle mirrors).
-
----
-
-!!! tip "Want to help?"
-    The roadmap is community-driven. If a feature matters to you, open an issue or a PR — see [Contributing](contributing.md).
+See [Contributing](contributing.md) if you want to work on one of these items.

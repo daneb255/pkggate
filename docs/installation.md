@@ -1,82 +1,58 @@
 # Installation
 
-pkggate can be run via Docker (recommended), Docker Compose, or directly from source.
+pkggate runs with Docker, Docker Compose or directly from source. Python **3.14+** is required for source installs.
 
----
-
-## Docker (recommended)
-
-Pull the published image from GitHub Container Registry:
+## Docker Compose (local build)
 
 ```bash
-docker pull ghcr.io/daneb255/pkggate:latest
+docker compose up --build
 ```
 
-Run with default settings (listens on port 8080):
+The included Compose file builds the local image, binds to `127.0.0.1:8080`, mounts `config/` read-only and persists audit/mirror data in the `pkggate_data` volume.
+
+## Prebuilt Docker image
 
 ```bash
-docker run -p 8080:8080 ghcr.io/daneb255/pkggate:latest
-```
-
-Mount a custom policy file:
-
-```bash
-docker run -p 8080:8080 \
-  -v $(pwd)/config/policy.yaml:/app/config/policy.yaml \
+docker run --rm \
+  -p 127.0.0.1:8080:8080 \
+  -v pkggate-data:/app/data \
+  -v $(pwd)/config:/app/config:ro \
   ghcr.io/daneb255/pkggate:latest
 ```
 
----
+Container paths:
 
-## Docker Compose
+| Purpose | Path |
+| --- | --- |
+| Policy | `/app/config/policy.yaml` |
+| Audit log | `/app/data/audit.log` |
+| OSV mirror | `/app/data/mirror.db` |
 
-The included `docker-compose.yml` builds locally if no image is present:
-
-```bash
-docker compose up
-```
-
-To use the pre-built image instead of building from source, set the image tag in your compose override:
-
-```yaml
-# docker-compose.override.yml
-services:
-  pkggate:
-    image: ghcr.io/daneb255/pkggate:latest
-```
-
----
+The image includes a health check for `/-/pkggate/health`. Its initial start period allows time for the first OSV bundle download.
 
 ## From source
-
-**Requirements:** Python 3.12+
 
 ```bash
 git clone https://github.com/daneb255/pkggate.git
 cd pkggate
+python3.14 -m venv .venv
+source .venv/bin/activate
 pip install -e ".[dev]"
-```
-
-Start the proxy:
-
-```bash
-python -m pkggate
-```
-
-Or via the Makefile:
-
-```bash
 make run
 ```
 
----
+`make run` is equivalent to `python -m pkggate`. Configuration is read from `.env` when present; see `.env.example` in the repository root for all settings. `config/policy.yaml` is required at startup; a missing file is an error rather than an implicit default policy. If the file disappears during runtime, the last valid policy remains active.
 
-## Verifying the installation
-
-Once running, confirm the proxy is healthy:
+## Verify
 
 ```bash
-curl http://localhost:8080/healthz
+curl http://127.0.0.1:8080/-/pkggate/health
 ```
 
-Expected response: `{"status":"ok"}`
+Expected response:
+
+```json
+{"status":"ok"}
+```
+
+Continue with the [Quick Start](quickstart.md) to route npm and pip through pkggate.

@@ -3,8 +3,10 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from pkggate.intel import CLEAN, Verdict
-from pkggate.policy import EcosystemPolicy, Policy, PolicyEngine
+from pkggate.policy import EcosystemPolicy, Policy, PolicyEngine, policy_fingerprint
 from pkggate.policy.rules import EvalContext
 
 
@@ -69,6 +71,15 @@ class TestPackageAge:
         d = engine.evaluate(_ctx(version_manifest=manifest))
         assert d.allow
 
+    @pytest.mark.parametrize("manifest", [None, {}, {"_published_at": "not-a-date"}])
+    def test_blocks_when_publication_time_cannot_be_verified(self, manifest: object) -> None:
+        engine = PolicyEngine(Policy(min_package_age_days=7))
+
+        decision = engine.evaluate(_ctx(version_manifest=manifest))
+
+        assert not decision.allow
+        assert decision.rule == "min_package_age_days"
+
 
 class TestRepositoryUrl:
     """Test require_repository_url rule."""
@@ -88,6 +99,31 @@ class TestRepositoryUrl:
         d = engine.evaluate(_ctx(version_manifest=manifest))
         assert d.allow
 
+    @pytest.mark.parametrize(
+        "manifest",
+        [
+            None,
+            {},
+            {"repository": "not a URL"},
+            {"repository": 42},
+            {"repository": "ftp://example.com/repo.git"},
+            {"repository": {"url": "https:///missing-host"}},
+        ],
+    )
+    def test_blocks_when_repository_url_is_missing_or_invalid(self, manifest: object) -> None:
+        engine = PolicyEngine(Policy(require_repository_url=True))
+
+        decision = engine.evaluate(_ctx(version_manifest=manifest))
+
+        assert not decision.allow
+        assert decision.rule == "require_repository_url"
+
+    def test_allows_common_git_repository_url(self) -> None:
+        engine = PolicyEngine(Policy(require_repository_url=True))
+        manifest = {"repository": {"url": "git+https://github.com/lodash/lodash.git"}}
+
+        assert engine.evaluate(_ctx(version_manifest=manifest)).allow
+
 
 class TestLifecycleScripts:
     """Test deny_lifecycle_scripts rule."""
@@ -106,6 +142,23 @@ class TestLifecycleScripts:
         engine = PolicyEngine(Policy(deny_lifecycle_scripts=True))
         d = engine.evaluate(_ctx(version_manifest=manifest))
         assert d.allow
+
+    def test_blocks_when_manifest_is_unavailable(self) -> None:
+        engine = PolicyEngine(Policy(deny_lifecycle_scripts=True))
+
+        decision = engine.evaluate(_ctx(version_manifest=None))
+
+        assert not decision.allow
+        assert decision.rule == "deny_lifecycle_scripts"
+
+    @pytest.mark.parametrize("scripts", [None, [], "", 0, False])
+    def test_blocks_when_lifecycle_metadata_has_invalid_falsy_type(self, scripts: object) -> None:
+        engine = PolicyEngine(Policy(deny_lifecycle_scripts=True))
+
+        decision = engine.evaluate(_ctx(version_manifest={"scripts": scripts}))
+
+        assert not decision.allow
+        assert decision.rule == "deny_lifecycle_scripts"
 
 
 class TestLists:
@@ -331,3 +384,165 @@ ecosystems:
         assert policy.ecosystems["npm"].min_package_age_days == 3
         assert policy.ecosystems["npm"].deny_lifecycle_scripts is True
         assert policy.ecosystems["PyPI"].min_package_age_days == 1
+
+
+class TestFailClosed:
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            Policy(block_malicious=False, min_package_age_days=7),
+            Policy(block_malicious=False, max_cvss_score=7.0),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "intel",
+        [
+            None,
+            Verdict(malicious=False, reason="unknown"),
+            Verdict(malicious=True, reason="intel_unavailable"),
+        ],
+    )
+    def test_unavailable_intel_denies_even_without_malicious_rule(
+        self, policy: Policy, intel: Verdict | None
+    ) -> None:
+        engine = PolicyEngine(policy)
+
+        decision = engine.evaluate(_ctx(intel=intel))
+
+        assert not decision.allow
+        assert decision.rule == "fail_closed"
+
+    def test_allowlist_still_precedes_fail_closed(self) -> None:
+        engine = PolicyEngine(Policy(block_malicious=False, allowlist=["lodash@*"]))
+
+        decision = engine.evaluate(_ctx(intel=None))
+
+        assert decision.allow
+        assert decision.rule == "allowlist"
+
+
+class TestPolicyValidation:
+    @pytest.mark.parametrize(
+        "yaml_text",
+        [
+            "unknown_option: true\n",
+            "min_package_age_days: -1\n",
+            "min_package_age_days: seven\n",
+            "max_cvss_score: 10.1\n",
+            "max_cvss_score: high\n",
+            "allowlist: not-a-list\n",
+            "denylist: [42]\n",
+            "fail_closed: sometimes\n",
+            "ecosystems:\n  npm:\n    unknown_option: true\n",
+            "ecosystems:\n  npm:\n    min_package_age_days: -2\n",
+            "ecosystems:\n  npM:\n    min_package_age_days: 0\n",
+            "ecosystems:\n  cargo:\n    min_package_age_days: 0\n",
+            "allowlist:\n  - lodash@>=4.0.0\n",
+            "denylist:\n  - '@scope/pkg@^1.0.0'\n",
+            "denylist:\n  - 'bad name'\n",
+            "allowlist:\n  - foo@1.0@2.0\n",
+            "denylist:\n  - foo@1.x\n",
+        ],
+    )
+    def test_load_policy_rejects_unknown_or_invalid_values(
+        self, tmp_path: Path, yaml_text: str
+    ) -> None:
+        path = tmp_path / "policy.yaml"
+        path.write_text(yaml_text, encoding="utf-8")
+        from pkggate.policy.engine import load_policy
+
+        with pytest.raises(ValueError):
+            load_policy(path)
+
+    @pytest.mark.parametrize(
+        "yaml_text", ["- just\n- a\n- list\n", "[]\n", "false\n", "0\n", '""\n']
+    )
+    def test_load_policy_rejects_non_mapping_document(self, tmp_path: Path, yaml_text: str) -> None:
+        path = tmp_path / "policy.yaml"
+        path.write_text(yaml_text, encoding="utf-8")
+        from pkggate.policy.engine import load_policy
+
+        with pytest.raises(ValueError, match="mapping"):
+            load_policy(path)
+
+    def test_load_policy_rejects_missing_file(self, tmp_path: Path) -> None:
+        from pkggate.policy.engine import load_policy
+
+        with pytest.raises(FileNotFoundError, match="policy file not found"):
+            load_policy(tmp_path / "missing.yaml")
+
+    @pytest.mark.parametrize(
+        "entries",
+        [
+            ["lodash", "lodash@4.17.21", "lodash@*"],
+            ["@scope/pkg", "@scope/pkg@1.0.0", "@scope/pkg@*"],
+            ["pkg@1.0.0-beta.1", "pkg@1.0!2.0+local"],
+        ],
+    )
+    def test_load_policy_accepts_supported_package_entries(
+        self, tmp_path: Path, entries: list[str]
+    ) -> None:
+        import yaml
+
+        from pkggate.policy.engine import load_policy
+
+        path = tmp_path / "policy.yaml"
+        path.write_text(yaml.safe_dump({"allowlist": entries, "denylist": entries}))
+
+        policy = load_policy(path)
+
+        assert policy.allowlist == entries
+        assert policy.denylist == entries
+
+
+# ── policy_fingerprint ────────────────────────────────────────────────────────
+
+
+class TestPolicyFingerprint:
+    def test_returns_64_char_hex_string(self) -> None:
+        fp = policy_fingerprint(Policy())
+        assert isinstance(fp, str)
+        assert len(fp) == 64
+        assert all(c in "0123456789abcdef" for c in fp)
+
+    def test_identical_policies_have_identical_fingerprints(self) -> None:
+        a = policy_fingerprint(Policy(min_package_age_days=7))
+        b = policy_fingerprint(Policy(min_package_age_days=7))
+        assert a == b
+
+    def test_different_policies_have_different_fingerprints(self) -> None:
+        a = policy_fingerprint(Policy(min_package_age_days=7))
+        b = policy_fingerprint(Policy(min_package_age_days=14))
+        assert a != b
+
+    def test_ecosystem_overrides_affect_fingerprint(self) -> None:
+        base = Policy()
+        with_override = Policy(ecosystems={"npm": EcosystemPolicy(min_package_age_days=3)})
+        assert policy_fingerprint(base) != policy_fingerprint(with_override)
+
+    def test_allowlist_changes_fingerprint(self) -> None:
+        a = policy_fingerprint(Policy(allowlist=["lodash@*"]))
+        b = policy_fingerprint(Policy(allowlist=["react@*"]))
+        c = policy_fingerprint(Policy(allowlist=[]))
+        assert a != b
+        assert a != c
+        assert b != c
+
+    def test_fail_closed_changes_fingerprint(self) -> None:
+        a = policy_fingerprint(Policy(fail_closed=True))
+        b = policy_fingerprint(Policy(fail_closed=False))
+        assert a != b
+
+    def test_fingerprint_is_deterministic_across_calls(self) -> None:
+        policy = Policy(
+            block_malicious=True,
+            min_package_age_days=7,
+            max_cvss_score=8.5,
+            allowlist=["lodash@*", "react@*"],
+            denylist=["evil@*"],
+            fail_closed=False,
+            intel_cache_ttl=120,
+            ecosystems={"npm": EcosystemPolicy(deny_lifecycle_scripts=True)},
+        )
+        fingerprints = {policy_fingerprint(policy) for _ in range(10)}
+        assert len(fingerprints) == 1

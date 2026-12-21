@@ -46,33 +46,38 @@ If you've discovered a malicious package that should be flagged:
 - Restrict access to the audit log (contains dependency information)
 - Run as non-root (the provided Docker image does this)
 - Keep the policy file restricted (mode 600 or similar)
+- Keep the admin dashboard disabled unless needed; when enabled, use a generated token and expose it only on localhost or through HTTPS with access controls
 
 ### Configuration
 
 - Review `config/policy.yaml` regularly to ensure policies match your risk appetite
 - Enable `PKGGATE_MIRROR_ENABLED=true` to keep package lookups private
-- Consider `PKGGATE_LIVE_FALLBACK_ENABLED=false` for air-gapped environments
+- Keep `PKGGATE_LIVE_FALLBACK_ENABLED=false` when package-query privacy matters; live CVSS lookups reveal package names to OSV.dev
+- Keep integrity verification enabled and review fail-closed errors instead of bypassing them
+- Review the configured HTTP/body and OSV bundle limits against available memory, disk and network capacity
 - Monitor `audit.log` for blocked packages and policy violations
 
 ### Dependencies
 
 - Keep pkggate and its dependencies up to date
 - Review security advisories for `aiohttp`, `pydantic`, and other core deps
-- Use a dependency scanner (like `safety` or `pip-audit`) in your CI/CD
+- Use `pip-audit` in CI/CD (the repository workflow runs it as a blocking gate)
 
 ## Known Security Limitations
 
 1. **Early Prototype:** pkggate is in early-stage development. APIs and formats may change.
-2. **No Authentication:** pkggate does not authenticate clients. Deploy behind a firewall or reverse proxy with auth.
+2. **Proxy Authentication:** package-proxy clients are not authenticated. Deploy behind a firewall or reverse proxy with auth. The optional admin dashboard is disabled by default and uses Basic Auth plus rate limits when enabled.
 3. **No Encryption:** Traffic between pkggate and clients is unencrypted by default. Use a reverse proxy (nginx, HAProxy) with TLS.
-4. **Audit Log:** The audit log contains PII about packages your team installs. Protect it appropriately.
+4. **Audit Log:** The audit log contains package activity and client IPs. Protect it appropriately; write errors do not fail package requests.
+5. **Local Intel Scope:** The mirror stores `MAL-*` advisories only. CVSS enforcement requires live OSV and is disabled in the shipped policy.
+6. **Resource Consumption:** Bundle downloads, zip members, compression ratios, aggregate parsed-record bytes and HTTP bodies are bounded by configurable limits. High limits can still consume substantial disk, memory and network resources; size them for the deployment.
 
 ## Security Roadmap
 
 - [ ] Support for authenticated clients (API keys)
 - [ ] TLS/HTTPS first-class support
 - [ ] Audit log encryption at rest
-- [ ] Threat model documentation
+- [x] [Threat model documentation](docs/threat-model.md)
 
 ## Acknowledgments
 

@@ -1,20 +1,39 @@
 # Policy Engine
 
-pkggate's policy engine controls which packages are blocked and why. Rules are defined in `config/policy.yaml` and take effect immediately on the next request (no restart required — pkggate hot-reloads the policy file).
+Policies live in `config/policy.yaml` and are hot-reloaded by default. Unknown keys, invalid types, negative ages, unsupported ecosystem names, malformed package-list entries and CVSS values outside `0..10` are rejected. A missing policy file fails startup instead of silently weakening the rules. Invalid reloads and a file that disappears later keep the last known-good policy.
 
----
+## Evaluation order
 
-## Fail-closed mode
+1. `denylist`
+2. `allowlist`
+3. `block_malicious`
+4. `fail_closed` (intel availability)
+5. `max_cvss_score`
+6. `min_package_age_days`
+7. `require_repository_url`
+8. `deny_lifecycle_scripts`
+
+The first matching decision wins. **Denylist always overrides allowlist.** Allowlist bypasses subsequent rules, not the denylist. `fail_closed` sits between `block_malicious` and `max_cvss_score`, so unavailable intel cannot be bypassed by disabling `block_malicious` while a CVSS threshold or another metadata rule is active.
+
+## Fail-closed behavior
 
 ```yaml
 fail_closed: true
 ```
 
-When `true`, packages are **blocked** if threat-intel checks fail or the OSV mirror is unavailable. When `false`, packages are allowed through on error. The default (`true`) is strongly recommended for production use.
+With `true`, unavailable threat intel blocks the request. Active metadata-dependent rules also block when their required data is missing or invalid; they never silently pass. With `false`, unavailable intel can produce an unknown/allow verdict. The secure default is `true`.
 
----
+Degraded intel never erases valid evidence: when an OSV response mixes well-formed and malformed advisories, valid `MAL-*` IDs and CVSS scores still produce a malicious verdict regardless of entry order. Fail-open degradation returns `unknown` but keeps any parsed `max_cvss` score, so a configured CVSS threshold still applies.
 
-## Core rules
+## Intel cache
+
+```yaml
+intel_cache_ttl: 3600
+```
+
+Sets the live OSV response-cache TTL in seconds. It has no effect on the local SQLite mirror. Startup passes the value to the live client; a hot reload applies a new TTL and clears entries cached under the previous policy so stale authorisation data is not retained.
+
+## Rules
 
 ### `block_malicious`
 
@@ -22,31 +41,18 @@ When `true`, packages are **blocked** if threat-intel checks fail or the OSV mir
 block_malicious: true
 ```
 
-Hard-blocks any version flagged with an OSV `MAL-*` advisory. This is the primary rule and should almost always be enabled.
+Blocks versions with an OSV `MAL-*` advisory.
 
 ### `max_cvss_score`
 
 ```yaml
-max_cvss_score: null   # disabled by default
+max_cvss_score: null  # disabled in the shipped policy
 ```
 
-Blocks packages whose highest known CVSS base score meets or exceeds the configured threshold. pkggate extracts CVSS v2 and v3 base scores from the `severity` fields of all OSV advisories returned for a package version, then takes the maximum. If that score is ≥ the threshold, the request is denied.
+Blocks when the highest live-OSV CVSS v2/v3/v4 base score meets or exceeds the threshold. This rule is independent of `block_malicious`.
 
-Common thresholds:
-
-| Threshold | Blocks |
-| --- | --- |
-| `9.0` | Critical severity CVEs only |
-| `7.0` | High and critical severity CVEs |
-| `4.0` | Medium, high, and critical severity CVEs |
-
-!!! note
-    `max_cvss_score` is evaluated **independently** of `block_malicious`. A package can be blocked by either rule or both. The `allowlist` bypasses CVSS blocking just like any other rule.
-
-!!! tip
-    Start with `max_cvss_score: 9.0` to limit disruption while still catching the most dangerous known vulnerabilities. Review the audit log for a week before tightening the threshold further.
-
-![CVSS block demo](pkggate-vuln.gif)
+!!! warning "Live API required"
+    The local mirror stores `MAL-*` advisories only and does not provide CVSS scores. Set `PKGGATE_LIVE_FALLBACK_ENABLED=true` before configuring a threshold. Live queries reveal looked-up packages to OSV.dev.
 
 ### `min_package_age_days`
 
@@ -54,15 +60,7 @@ Common thresholds:
 min_package_age_days: 7
 ```
 
-Blocks packages published within the last _N_ days. Typosquat campaigns frequently publish new packages and withdraw them quickly — a short age window catches many of them before they spread.
-
-Recommended values:
-
-| Environment | Setting |
-| --- | --- |
-| Small team / startup | `7` |
-| More permissive | `1` |
-| Locked-down / high-security | `30` |
+Blocks releases younger than N days. npm uses registry `time`; PyPI uses the Simple-index `upload-time`. Direct artifact requests use cached or prefetched metadata. Missing or invalid publication data blocks when this rule is active.
 
 ### `require_repository_url`
 
@@ -70,7 +68,7 @@ Recommended values:
 require_repository_url: false
 ```
 
-Blocks packages that don't advertise a source repository URL. Helps prevent installing abandoned or suspicious packages with no visible source. Disable for OSS-heavy teams (many legitimate packages omit this field).
+Requires a valid HTTP(S), Git or SSH repository URL in npm version metadata. PyPI Simple API does not expose repository metadata, so enabling this rule blocks PyPI artifacts rather than assuming compliance.
 
 ### `deny_lifecycle_scripts`
 
@@ -78,71 +76,33 @@ Blocks packages that don't advertise a source repository URL. Helps prevent inst
 deny_lifecycle_scripts: false
 ```
 
-Blocks packages that ship `preinstall`, `postinstall`, or other lifecycle scripts. These scripts run arbitrary code during installation and are a common attack vector. Enabling this is very restrictive — many popular packages (e.g., `esbuild`, `node-gyp`) use lifecycle scripts legitimately.
-
----
+Blocks npm `preinstall`, `install` and `postinstall` scripts. PyPI Simple API does not expose equivalent metadata, so enabling this rule blocks PyPI artifacts.
 
 ## Package lists
-
-### `allowlist`
-
-Packages listed here are always permitted, regardless of other rules. Use this to override false positives or trust internal packages.
 
 ```yaml
 allowlist:
   - my-internal-package@1.0.0
-  - trusted-vendor/library
-```
+  - '@trusted-vendor/library'
 
-### `denylist`
-
-Packages listed here are always blocked, overriding the allowlist.
-
-```yaml
 denylist:
   - malicious-package@*
-  - abandoned-lib@>=2.0.0
+  - abandoned-lib@2.0.0
 ```
 
----
+Supported forms are `name`, `name@version` and `name@*`, including scoped npm names such as `@scope/pkg@1.0.0`. Range operators and wildcards such as `@>=2.0.0`, `@^1.0.0` and `@1.x` are **not** supported and are rejected at load time. Denylist entries win over allowlist entries.
 
-## Per-ecosystem overrides
-
-Any global rule can be overridden for a specific ecosystem. `allowlist` and `denylist` entries are **additive** — global bans are never bypassed.
+## Ecosystem overrides
 
 ```yaml
 ecosystems:
   npm:
     deny_lifecycle_scripts: false
     min_package_age_days: 7
-
-  PyPI:
-    min_package_age_days: 7
 ```
 
-!!! note
-    `deny_lifecycle_scripts` and `require_repository_url` are only meaningful for npm — PyPI's Simple API does not expose these fields.
+Scalar overrides replace global values; `null` inherits. Allowlist and denylist entries are additive. Only `npm` and `PyPI` overrides are accepted; unknown names such as `npM` are rejected instead of remaining ineffective. Overrides are strictly validated like global options.
 
----
+## Starter configuration
 
-## Example: recommended starter config
-
-```yaml
-fail_closed: true
-block_malicious: true
-max_cvss_score: null        # set to 9.0 to also block critical CVEs
-min_package_age_days: 7
-require_repository_url: false
-deny_lifecycle_scripts: false
-
-allowlist: []
-denylist: []
-
-ecosystems:
-  npm:
-    deny_lifecycle_scripts: false
-  PyPI:
-    min_package_age_days: 7
-```
-
-This blocks all known malicious packages and anything published in the last week, without being so restrictive that it breaks typical workflows. Enable `max_cvss_score: 9.0` to also block packages with critical-severity CVEs sourced from OSV.
+The shipped `config/policy.yaml` enables malicious blocking and a seven-day age window, disables CVSS/repository/lifecycle rules, and keeps both lists empty. Review it against your compatibility and privacy requirements before deployment.

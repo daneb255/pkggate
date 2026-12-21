@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   security-scan:
@@ -18,10 +17,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
           cache: "pip"
@@ -31,56 +30,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run Bandit (Python Security)
-        run: bandit -r src/ -f json -o bandit-report.json
-        continue-on-error: true
+      - name: Run Bandit (gate)
+        run: bandit -r src/ -c .bandit.yaml -f json -o bandit-report.json
 
-      - name: Run Safety (Dependency Check)
-        run: safety check --json > safety-report.json
-        continue-on-error: true
+      - name: Run pip-audit (gate)
+        run: pip-audit --progress-spinner off --format json --output pip-audit-report.json
 
-      - name: Upload Bandit report
-        uses: actions/upload-artifact@v7
+      - name: Upload security reports
         if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: bandit-report
-          path: bandit-report.json
-
-      - name: Upload Safety report
-        uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: safety-report
-          path: safety-report.json
-
-      - name: Comment PR with Security Results
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const fs = require('fs');
-            let comment = '## Security Scan Results\n\n';
-
-            try {
-              const bandit = JSON.parse(fs.readFileSync('bandit-report.json', 'utf8'));
-              const issues = bandit.results?.length || 0;
-              comment += `✅ **Bandit**: ${issues > 0 ? '⚠️ ' + issues + ' issues' : 'No issues found'}\n`;
-            } catch (e) {
-              comment += '❌ **Bandit**: Failed to run\n';
-            }
-
-            try {
-              const safety = JSON.parse(fs.readFileSync('safety-report.json', 'utf8'));
-              const vulns = safety.vulnerabilities?.length || 0;
-              comment += `✅ **Safety**: ${vulns > 0 ? '⚠️ ' + vulns + ' vulnerabilities' : 'No vulnerabilities found'}\n`;
-            } catch (e) {
-              comment += '❌ **Safety**: Failed to run\n';
-            }
-
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment
-            });
-        continue-on-error: true
+          name: security-reports
+          path: |
+            bandit-report.json
+            pip-audit-report.json
+          if-no-files-found: ignore

@@ -5,6 +5,85 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Evidence-labeled threat model covering assets, trust boundaries, STRIDE-style threats, deployment assumptions, residual risks and prioritized validation in `docs/threat-model.md`.
+- Reproducible public compatibility benchmarks with real npm/pip clients, isolated caches, npm lockfile and pip hash-pinned requirements coverage, a bounded malicious-package check, sanitized JSON evidence and a published methodology in `docs/benchmarks.md`. Run with `make benchmark` against a local instance.
+- Health and dashboard now report actual intel mode/readiness plus an effective-policy SHA-256 fingerprint; degraded intel returns HTTP 503 instead of a misleading static healthy response.
+- Recent decisions now provides accessible client-side search and pagination over the existing 50-event snapshot, without reading older audit data or issuing additional API requests.
+
+### Breaking
+
+- Unknown npm routes now fail closed with 404 and canonical metadata/tarball routes accept only GET/HEAD. Legacy pass-through requires explicit `PKGGATE_NPM_PASS_THROUGH_ENABLED=true` because it bypasses filtering and can serve untrusted active content.
+- npm now rejects ambiguous encoded identities, non-SemVer tarball versions and filenames not anchored to the package basename. Metadata documents and every manifest must match the requested package/version identity; legacy nonstandard packages can therefore require a compatibility review.
+- Transformed npm metadata no longer accepts client conditional headers or inherits upstream cache validators, because those validators identify different, unfiltered bytes.
+
+### Fixed
+
+- npm and PyPI upstream redirects are rejected with controlled errors instead of being followed, including metadata prefetch for direct npm tarballs. npm request/response headers now use explicit allowlists, preventing credentials, cookies and redirect targets from crossing the proxy boundary; client compression negotiation is replaced with upstream `Accept-Encoding: identity`.
+- Encoded npm path differentials and numeric-prerelease misparsing are fixed by canonical raw-route checks, component-built upstream URLs, strict SemVer parsing and exact document/manifest identity checks. Rewritten URLs round-trip through the same parser, including build metadata, permitted name characters and upper/lowercase percent hex.
+- PyPI HEAD responses preserve GET entity headers without corrupting persistent connections, unsupported methods and malformed/unimplemented Simple prefixes cannot fall through to npm, and both proxies use dummy cookie jars so upstream cookies are never replayed across clients.
+- Public base URLs reject credentials, invalid ports, params, queries and fragments. Artifact connection/truncation failures now produce controlled 502 responses before headers are sent or abort an already-started stream; artifact caps, intervals and timeouts require finite positive values in Settings and proxy constructors.
+
+- Structurally invalid MAL records now abort the mirror transaction and mark the ecosystem unready instead of being mis-iterated into a false clean verdict; failed direct updates roll back and cannot leave an older snapshot ready.
+- Dashboard authentication compares UTF-8 bytes, so Unicode tokens work and non-ASCII credentials return 401 rather than 500 while still counting toward failure rate limits.
+- Benchmark clients now disable global/user npm and pip configuration, credential-bearing base URLs are rejected, common authorization/token patterns are redacted, truncated reads never exceed their documented bound, and reports include health, changed-file and optional Docker image evidence.
+- PyPI Simple responses no longer advertise unproxied PEP 658 core-metadata sidecars. pip now falls back to the gated, hash-verified wheel instead of receiving a 403 for `.whl.metadata`; direct sidecar requests remain fail-closed.
+- `fail_closed` now evaluates independently between `block_malicious` and `max_cvss_score`; disabling malicious blocking can no longer bypass unavailable-intel denial. Valid `MAL-*` evidence and CVSS scores survive malformed neighboring OSV entries regardless of order, and fail-open degradation keeps parsed `max_cvss` scores.
+- Mirror lookups use a single SQLite read transaction plus a per-ecosystem generation counter; a read overtaken by a concurrent refresh degrades instead of returning a stale clean verdict, while positive malicious evidence still wins the race.
+- Bundle parsing runs in a worker thread through a bounded JSONL spool with an aggregate record byte budget (`PKGGATE_OSV_TOTAL_RECORD_MAX_BYTES`, default 2 GiB), so large bundles neither block the event loop nor materialize as an in-memory list. Non-finite compression-ratio settings are rejected.
+- npm tarball rewrites validate and strip upstream URL path prefixes, so registries mounted under a sub-path and public reverse-proxy prefixes keep working; versions with unproxyable URLs are still removed.
+
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Optional read-only admin dashboard with Basic Auth, bounded rate limits, strict security headers and in-memory audit metrics; disabled by default and requiring a strong token when enabled.
+- `PKGGATE_NPM_PUBLIC_BASE_URL` configures the external base used for npm tarball rewrites.
+
+### Breaking
+
+- Policy files now reject unknown keys, invalid types and out-of-range values instead of silently ignoring them.
+- Startup now fails when the policy file is missing; unknown ecosystem overrides and malformed/range package-list entries are rejected instead of remaining ineffective.
+- Active age, repository and lifecycle rules fail closed when their required metadata is unavailable.
+- npm tarballs verify `dist.integrity`/`shasum` by default; direct tarball requests fetch and cache version metadata when required.
+- PyPI files must match a Simple-index entry by project, version and exact path. Unknown identities, unproxyable URLs and missing hashes no longer fail open.
+- The derived OSV mirror schema is now v4 and is rebuilt automatically from public bundles.
+
+### Fixed
+
+- Partial mirror failures no longer discard healthy ecosystems; only total startup failure triggers live-only mode, and unknown ecosystems without live intel now honor fail-closed instead of returning clean.
+- OSV bundle downloads stream to bounded temporary files with download, member-count, member-size and compression-ratio limits; malformed MAL records are no longer silently skipped.
+- Malformed OSV/npm/PyPI JSON and schemas now produce controlled degraded/502 responses, and metadata, pass-through and live-OSV bodies have configurable byte caps.
+- `intel_cache_ttl` now configures the live OSV cache at startup and hot reload; changing it clears entries cached under the previous policy. CVSS v4 scores are supported.
+- npm `dist.tarball` URLs are now rewritten through pkggate after host/package/version validation; unproxyable URLs remove the affected version instead of allowing clients to bypass the tarball gate.
+- Full mirror refreshes replace stale snapshots and no longer duplicate ranges; PEP 440 and disjoint OSV intervals are evaluated correctly.
+- Failed mirror ecosystems are marked unready and use live intel or fail closed instead of returning stale clean verdicts.
+- Direct npm tarballs enforce manifest-dependent policies; `latest` fallback uses semver precedence.
+- PyPI integrity verification, `upload-time` age checks and direct-file index binding close several proxy bypasses.
+- Policy hot reload keeps the last valid file when the path disappears, updates the intel client's `fail_closed` setting and reconciles edits made during startup before serving.
+- Mirror checks evaluate all ranges before degrading, post-stop access and in-flight ready updates cannot revive a closed mirror, and mirror/proxy cleanup is failure-contained.
+- Policy loading uses a stable file snapshot; watcher stat/parse failures are retryable and failed watcher tasks cannot skip resource cleanup.
+- Tests close SQLite connections and ignore ambient `.env` files and shell overrides, eliminating order-dependent descriptor exhaustion.
+- Replaced incompatible `aioresponses` mocks with a local aiohttp test server for current-aiohttp compatibility.
+- Docker builds now include the declared `LICENSE` file; `.dockerignore` excludes secrets, VCS data and local environments from the build context.
+- Container audit-log instructions now read `/app/data/audit.log` instead of incorrectly using Docker stdout logs.
+
+### Changed
+
+- Replaced deprecated Safety checks with pip-audit; CI security scans and coverage are blocking gates.
+- Raised minimum `aiohttp` to 3.14.4 and `pydantic-settings` to 2.14.2 after dependency auditing; removed unused `structlog` and obsolete test dependencies. A fresh development environment reports no known vulnerabilities.
+- Release workflow verifies both version locations, installs the exact wheel downloaded from TestPyPI and compares its `direct_url.json` SHA-256 with the wheel bytes. Image SBOMs and a second Trivy gate scan the pushed digest, the Syft installer is SHA-256-verified, and all third-party Actions are pinned to full commit SHAs.
+- Compose binds to localhost by default, live OSV fallback is opt-in, and the container includes a health check.
+- README, configuration reference, architecture, audit schema and project URLs were updated.
+
+### Known limitations
+
+- The local mirror indexes `MAL-*` advisories only. CVSS thresholds require `PKGGATE_LIVE_FALLBACK_ENABLED=true` and are disabled in the shipped policy.
+- High configured resource limits can still consume substantial disk, memory and network capacity; size them for the deployment.
+
 ## [0.1.7] - 2026-05-15
 
 ### Added
@@ -342,106 +421,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## Roadmap
-
-### [0.2.0] - Q3 2026
-
-#### Ecosystem Expansion
-- [ ] Cargo (Rust) adapter
-- [ ] Maven (Java) adapter  
-- [ ] Extensible adapter framework (plugin system)
-
-#### Core Improvements
-- [ ] Authentication layer (API keys, RBAC)
-- [ ] Metrics/observability (Prometheus, OpenTelemetry)
-- [ ] Admin UI for audit log inspection
-- [ ] Helm chart for Kubernetes
-
-#### Distribution
-- [ ] Pre-built container images on ghcr.io
-- [ ] Published to PyPI (installable via `pip install pkggate`)
-- [ ] Systemd service unit file examples
-
-### [0.3.0] - Q4 2026
-
-#### Additional Ecosystems
-- [ ] RubyGems support
-- [ ] Go modules support
-- [ ] Support for 2-3 more package managers
-
-#### Advanced Features
-- [ ] Additional threat-intel integrations (beyond OSV.dev)
-- [ ] High-availability clustering
-- [ ] Database provider abstraction (PostgreSQL, etc.)
-- [ ] Distributed tracing support
-
-#### Security Hardening
-- [ ] Audit log encryption at rest
-- [ ] TLS/HTTPS first-class support
-- [ ] Threat model documentation
-- [ ] Security audit by third party
-
-### Future Considerations
-
-- **Threat Intelligence**: Integration with Snyk, Sonatype, GitHub Advisories
-- **AI/ML**: Anomaly detection for package installations
-- **Enterprise**: Multi-tenant support, role-based access
-- **Standards**: SLSA provenance, in-toto attestations
-
----
-
-## Version History Notes
-
-### v0.1.0 (This Release)
-- **First public release** after internal development
-- Early preview status — APIs subject to change
-- Recommended for small teams, not production systems yet
-- Feedback welcome: issues, discussions, PRs
-
----
-
-## Breaking Changes
-
-None yet — v0.1.0 is the initial release.
-
-Future versions may change:
-- Configuration file format (`config/policy.yaml`)
-- Audit log schema (JSON structure)
-- Environment variable names
-- API endpoints
-
----
-
-## Deprecated Features
-
-None — this is the initial release.
-
----
-
-## Security Advisories
-
-None identified in v0.1.0.
-
-If you discover a vulnerability:
-- **DO NOT** file a public issue
-- Email maintainer at `d@bitzer.dev` (see SECURITY.md)
-
----
-
-## How to Report Issues
-
-1. **Bug Reports**: [GitHub Issues](https://github.com/daneb255/pkggate/issues)
-2. **Security Vulnerabilities**: Email maintainer (see SECURITY.md)
-3. **Questions/Discussions**: [GitHub Discussions](https://github.com/daneb255/pkggate/discussions)
-
----
-
 ## Links
 
-- [README.md](README.md) — Project overview
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Developer guide
-- [SECURITY.md](SECURITY.md) — Security policy
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Community standards
-- [Keep a Changelog](https://keepachangelog.com/) — Format specification
-- [Semantic Versioning](https://semver.org/) — Versioning spec
-- [OSV.dev](https://osv.dev/) — Threat intelligence source
+- [Current roadmap](docs/roadmap.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+- [Semantic Versioning](https://semver.org/spec/v2.0.0.html)

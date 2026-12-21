@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">pkggate mark</title>
+  <desc id="desc">A turquoise package gate with an amber check on a navy background</desc>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="#0F2547"/>
+  <path d="M30 99V53c0-20 15-35 34-35s34 15 34 35v46" fill="none" stroke="#20C9C3" stroke-width="8" stroke-linecap="round"/>
+  <path d="M47 52v45M64 43v54M81 52v45" fill="none" stroke="#20C9C3" stroke-width="6" stroke-linecap="round"/>
+  <path d="M41 72l15 15 31-35" fill="none" stroke="#F4B942" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

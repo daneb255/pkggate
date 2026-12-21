@@ -1,118 +1,78 @@
 # Audit Log
 
-Every decision pkggate makes is appended to `./audit.log` as JSON Lines — one event per line, ready for ingestion by any SIEM, log shipper, or `jq` pipeline.
+pkggate writes one JSON object per line for each intel/policy decision. The default source path is `audit.log`; the provided container and Compose file use `/app/data/audit.log`. Parent directories are created automatically.
 
----
+The optional dashboard keeps a separate in-memory snapshot of successful writes since process start: total allow/block counters and the latest 50 events, without client IPs. It never reads the growing audit file for overview requests.
 
-## Event format
+## Event schema
 
 ```json
 {
-  "ts": "2026-04-20T10:12:03Z",
+  "ts": "2026-12-21T16:00:00Z",
   "action": "block",
+  "ecosystem": "npm",
   "package": "passports-js",
   "version": "0.0.1-security",
   "rule": "block_malicious",
-  "source": "MAL-2024-88"
+  "reason": "osv_malicious_advisory",
+  "source": "MAL-2024-88",
+  "request_kind": "tarball",
+  "client_ip": "127.0.0.1"
 }
 ```
 
 | Field | Description |
-|---|---|
-| `ts` | ISO 8601 timestamp (UTC) |
-| `action` | `allow` or `block` |
-| `package` | Package name |
-| `version` | Package version |
-| `rule` | Policy rule that triggered (null for `allow`) |
-| `source` | Advisory ID or list entry that triggered (null if not applicable) |
+| --- | --- |
+| `ts` | UTC ISO 8601 timestamp. |
+| `action` | `allow` or `block`. |
+| `ecosystem` | `npm` or `PyPI`. |
+| `package`, `version` | Requested package identity. |
+| `rule` | Triggering rule; allows commonly use `default` or `allowlist`, not `null`. |
+| `reason` | Machine-readable explanation. |
+| `source` | Advisory ID, list entry or metadata source; may be `null`. |
+| `request_kind` | `metadata`, `tarball`, `simple_index` or `file`. |
+| `client_ip` | Direct client address; may be `null`. |
 
----
+!!! note "Delivery limitation"
+    Audit write errors are logged but do not fail the package request. Monitor disk space and log-shipping health when audit evidence is required.
 
-## Container log
-
-Block decisions are also emitted to stdout at `WARNING` level and allow decisions at `INFO` level, so you can monitor in real time with `docker logs`:
-
-```bash
-docker logs -f pkggate
-```
-
-![pkggate container log showing blocked CVE package](pkggate-log-block-vuln.png)
-
----
-
-## Tailing the audit file
+## Inspect
 
 ```bash
+# Source install
 tail -f audit.log | jq .
+
+# Container
+docker exec your-container-name tail -f /app/data/audit.log
+
+# Docker Compose
+docker compose exec pkggate tail -f /app/data/audit.log
 ```
 
-Filter for blocks only:
+Filter blocks:
 
 ```bash
-tail -f audit.log | jq 'select(.action == "block")'
+jq 'select(.action == "block")' audit.log
 ```
 
-Count blocks by rule over the last hour:
+Count blocks by rule:
 
 ```bash
 jq -r 'select(.action == "block") | .rule' audit.log | sort | uniq -c | sort -rn
 ```
 
----
+## SIEM paths
 
-## Log rotation
+Use `/app/data/audit.log` for the provided container, or the configured `PKGGATE_AUDIT_LOG` path. Example Filebeat input:
 
-pkggate does not rotate the audit log itself. Use `logrotate` or your container orchestrator's log driver to manage log size. Example `logrotate` config:
-
-```
-/path/to/audit.log {
-    daily
-    rotate 30
-    compress
-    missingok
-    notifempty
-    copytruncate
-}
+```yaml
+filebeat.inputs:
+  - type: filestream
+    paths:
+      - /app/data/audit.log
+    parsers:
+      - ndjson:
+          target: pkggate
 ```
 
----
-
-## SIEM integration
-
-The JSON Lines format is natively supported by most log shippers:
-
-=== "Filebeat"
-
-    ```yaml
-    filebeat.inputs:
-      - type: filestream
-        paths:
-          - /app/audit.log
-        parsers:
-          - ndjson:
-              target: pkggate
-    ```
-
-=== "Fluent Bit"
-
-    ```ini
-    [INPUT]
-        Name  tail
-        Path  /app/audit.log
-        Parser json
-        Tag   pkggate.audit
-    ```
-
-=== "Vector"
-
-    ```toml
-    [sources.pkggate]
-    type = "file"
-    include = ["/app/audit.log"]
-    line_delimiter = "\n"
-
-    [transforms.parse_pkggate]
-    type   = "remap"
-    inputs = ["pkggate"]
-    source = '. = parse_json!(.message)'
-    ```
+pkggate does not rotate or encrypt the audit log. Use your host or orchestrator's rotation, access-control and encryption facilities; the log reveals dependency activity and client IPs.

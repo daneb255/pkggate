@@ -7,16 +7,18 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  logo: assets/pkggate-mark.svg
+  favicon: assets/pkggate-mark.svg
   palette:
     - scheme: default
-      primary: deep orange
-      accent: deep orange
+      primary: teal
+      accent: amber
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - scheme: slate
-      primary: deep orange
-      accent: deep orange
+      primary: teal
+      accent: amber
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
@@ -35,12 +37,15 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Quick Start: quickstart.md
+  - Admin Dashboard: dashboard.md
   - Configuration:
       - Policy Engine: policy.md
       - Environment Variables: configuration.md
   - Threat Intelligence: threat-intel.md
   - Audit Log: audit-log.md
   - Architecture: architecture.md
+  - Threat Model: threat-model.md
+  - Compatibility Benchmarks: benchmarks.md
   - Roadmap: roadmap.md
   - Contributing: contributing.md
 

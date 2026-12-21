@@ -8,6 +8,9 @@ on:
     branches: [main]
     paths:
       - Dockerfile
+      - .dockerignore
+      - README.md
+      - LICENSE
       - src/**
       - config/**
       - pyproject.toml
@@ -28,15 +31,17 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      image-digest: ${{ steps.push.outputs.digest }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: docker/setup-buildx-action@v4.0.0
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4.1.0
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -44,7 +49,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6.0.0
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -55,7 +60,7 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build image to tarball
-        uses: docker/build-push-action@v7.1.0
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
         with:
           context: .
           push: false
@@ -66,16 +71,17 @@ jobs:
           outputs: type=docker,dest=/tmp/image.tar
 
       - name: Run Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           input: /tmp/image.tar
           format: "sarif"
           output: "trivy-results.sarif"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: "true"
           exit-code: "1"
-        continue-on-error: true
 
       - name: Upload Trivy results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: "trivy-results.sarif"
@@ -83,7 +89,8 @@ jobs:
 
       - name: Push image to registry
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v7.1.0
+        id: push
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -92,49 +99,72 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
 
-  sbom:
+  image-sbom:
+    name: Image SBOM
     needs: build
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
 
     permissions:
-      contents: write
+      contents: read
       packages: read
+      security-events: write
 
     steps:
-      - uses: actions/checkout@v6
-
       - name: Log in to GHCR
-        uses: docker/login-action@v4.1.0
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-
-      - name: Generate Python SBOM
+      - name: Validate pushed image digest
+        env:
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
         run: |
-          pip install cyclonedx-bom
-          cyclonedx-py environment -o sbom.json
+          if [ -z "$IMAGE_DIGEST" ]; then
+            echo "::error::build job did not produce an image digest"
+            exit 1
+          fi
 
-      - name: Install Syft
-        run: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+      - name: Scan pushed image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.image-digest }}
+          format: "sarif"
+          output: "trivy-image.sarif"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: "true"
+          exit-code: "1"
+
+      - name: Upload pushed-image Trivy results
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: "trivy-image.sarif"
+          category: "trivy-pushed-image"
+
+      - name: Install pinned Syft
+        env:
+          SYFT_INSTALLER_SHA256: 2ed88b163a4576521598f9e573bd3d64f39c7b5912a21fb9571a9d604ca64b3b
+        run: |
+          set -e
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/v1.58.0/install.sh -o /tmp/syft-install.sh
+          echo "$SYFT_INSTALLER_SHA256  /tmp/syft-install.sh" | sha256sum -c -
+          sh /tmp/syft-install.sh -b /usr/local/bin v1.58.0
 
       - name: Generate Docker image SBOM
-        run: |
-          docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-          syft scan ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest -o cyclonedx-json=image-sbom.json
-        continue-on-error: true
-
-      - name: Upload SBOMs to Release
-        uses: softprops/action-gh-release@v3.0.0
-        with:
-          files: |
-            sbom.json
-            image-sbom.json
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+        run: |
+          set -e
+          IMAGE_REF="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${IMAGE_DIGEST}"
+          echo "Scanning pushed image: $IMAGE_REF"
+          docker pull "$IMAGE_REF"
+          syft scan "$IMAGE_REF" -o cyclonedx-json=image-sbom.json
+
+      - name: Upload image SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-sbom
+          path: image-sbom.json

@@ -29,6 +29,7 @@ Thumbs.db
 coverage.xml
 .coverage
 htmlcov/
+site/
 
 # Claude Code
 .claude/

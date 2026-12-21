@@ -1,66 +1,51 @@
-# pkggate Policy Configuration
-# Define rules to block packages based on security and organizational policies
-# See README.md for detailed documentation
+# pkggate policy configuration
+# Unknown keys and invalid values are rejected; hot reload keeps the last valid policy.
 
-# Fail-closed mode: block packages when threat intel is unavailable
-# When true: packages are blocked if checks fail or intel is offline
-# When false: packages are allowed through if checks fail (not recommended)
+# Block when threat intel or metadata required by an active rule is unavailable.
+# When false, unavailable intel may allow packages through (not recommended).
 fail_closed: true
 
-# === Core Rules ===
+# Seconds to cache live OSV responses. Hot reload applies a new TTL and clears
+# entries cached under the previous policy. The local mirror has no TTL cache.
+intel_cache_ttl: 3600
 
-# Block malicious packages flagged with OSV MAL-* advisories
+# Block packages flagged with OSV MAL-* advisories.
 block_malicious: true
 
-# Block packages with a CVSS base score at or above this threshold
-# Common thresholds: 7.0 = high, 9.0 = critical. Null disables CVSS blocking.
-# Requires block_malicious (OSV is the data source for scores)
-max_cvss_score: 9.0
+# Block packages at or above this CVSS base score, independently of block_malicious.
+# The local mirror contains MAL-* advisories only; scores require the live OSV API.
+# Enable PKGGATE_LIVE_FALLBACK_ENABLED=true before setting a threshold.
+# Examples: 7.0 = high and above, 9.0 = critical. null disables CVSS blocking.
+max_cvss_score: null
 
-# Block packages published within N days (typosquat mitigation)
-# Packages younger than this are considered high-risk
-# Recommended: 7 days for small teams, 1 day for more open policies
+# Block releases younger than N days. npm uses registry time; PyPI uses upload-time.
+# If an active age rule cannot be evaluated, the release is blocked.
 min_package_age_days: 7
 
-# Block packages without a repository URL
-# Helps prevent abandoned, isolated, or suspicious packages
-# Recommended: false for OSS-heavy teams, true for strict policy
+# Require a valid repository URL from npm version metadata.
+# PyPI Simple API does not provide this metadata; enabling the rule blocks PyPI files.
 require_repository_url: false
 
-# Block packages with lifecycle scripts (preinstall, postinstall, etc.)
-# These scripts run arbitrary code during installation and are a common attack vector
-# Recommended: false (too restrictive), true for high-security environments
+# Block npm preinstall/install/postinstall scripts.
+# PyPI Simple API does not provide this metadata; enabling the rule blocks PyPI files.
 deny_lifecycle_scripts: false
 
-# === Package Lists ===
-
-# Explicit allowlist: packages always permitted regardless of other rules
-# Use case: trusted internal packages, false-positive overrides
+# Explicit allowlist: overrides most rules, but never the denylist.
 allowlist: []
   # Examples:
   # - my-internal-package@1.0.0
-  # - trusted-vendor/library
+  # - '@trusted-vendor/library'
 
-# Explicit denylist: packages always blocked (overrides allowlist)
-# Use case: known problematic packages, internal bans
+# Explicit denylist: always wins over the allowlist.
+# Entries support exact names, name@version, and name@* (no range operators).
 denylist: []
   # Examples:
   # - malicious-package@*
-  # - abandoned-lib@>=2.0.0
+  # - abandoned-lib@2.0.0
 
-# === Per-Ecosystem Configuration ===
-
-# Override any global rule for a specific ecosystem.
-# Scalar values replace the global setting; allowlist/denylist entries are
-# *added* to the global lists (global bans are never bypassed).
-# Omit an ecosystem block entirely to inherit all global rules unchanged.
+# Optional per-ecosystem overrides for npm and PyPI only. Scalar values replace
+# global values; allowlist/denylist entries are additive. Unknown names fail loading.
 ecosystems:
   npm:
-    # Lifecycle scripts only exist in npm — no point enforcing this for PyPI.
     deny_lifecycle_scripts: false
-    min_package_age_days: 7
-
-  PyPI:
-    # PyPI packages don't carry lifecycle scripts or repository fields in the
-    # Simple API manifest, so those rules always pass through anyway.
     min_package_age_days: 7

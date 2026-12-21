@@ -12,13 +12,16 @@ then fires CONCURRENCY concurrent requests and verifies correctness under load:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, unused_port
 
@@ -27,6 +30,14 @@ from pkggate.config import Settings
 from pkggate.intel import CLEAN, Verdict
 
 CONCURRENCY = 50
+
+
+@pytest.fixture(autouse=True)
+def _isolate_pkggate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(os.environ):
+        if key.startswith("PKGGATE_"):
+            monkeypatch.delenv(key)
+
 
 # ── Fake intel ────────────────────────────────────────────────────────────────
 
@@ -49,10 +60,24 @@ class _FakeIntel:
     async def close(self) -> None:
         pass
 
+    def describe(self) -> dict[str, Any]:
+        return {
+            "mode": "live",
+            "mirror": False,
+            "live": True,
+            "ready": True,
+            "degraded": False,
+            "reason": None,
+            "ecosystems": {},
+        }
+
 
 # ── Fake upstream npm ─────────────────────────────────────────────────────────
 
 TARBALL_BYTES = b"fake-npm-tarball-payload"
+TARBALL_INTEGRITY = "sha512-" + base64.b64encode(hashlib.sha512(TARBALL_BYTES).digest()).decode(
+    "ascii"
+)
 
 
 class _FakeNpmUpstream:
@@ -73,7 +98,14 @@ class _FakeNpmUpstream:
         doc: dict[str, Any] = {
             "name": pkg,
             "dist-tags": {"latest": "3.0.0"},
-            "versions": {v: {"name": pkg, "version": v} for v in ("1.0.0", "2.0.0", "3.0.0")},
+            "versions": {
+                v: {
+                    "name": pkg,
+                    "version": v,
+                    "dist": {"integrity": TARBALL_INTEGRITY},
+                }
+                for v in ("1.0.0", "2.0.0", "3.0.0")
+            },
             "time": {v: "2020-01-01T00:00:00.000Z" for v in ("1.0.0", "2.0.0", "3.0.0")},
         }
         return web.json_response(doc)
@@ -166,6 +198,7 @@ async def _build_stack(tmp_path: Path) -> _Stack:
     pkggate_port = unused_port()
 
     settings = Settings(
+        _env_file=None,
         mirror_enabled=False,
         live_fallback_enabled=False,
         audit_log=tmp_path / "audit.log",
