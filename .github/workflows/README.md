@@ -16,7 +16,7 @@ Dependabot configuration lives in [`../dependabot.yml`](../dependabot.yml).
 
 ## Supply-chain hardening
 
-- Every third-party GitHub Action in these workflows is pinned to a full commit SHA, with the original version kept as a comment (for example `actions/checkout@<sha> # v6`). SHAs were resolved with `git ls-remote` (peeled commit for annotated tags). Update pins deliberately, together with Dependabot PRs.
+- Every third-party GitHub Action in these workflows is pinned to a full commit SHA, with the original version kept as a comment (for example `actions/checkout@<sha> # v7.0.1`). SHAs were resolved with `git ls-remote` (peeled commit for annotated tags). Update pins deliberately, together with Dependabot PRs.
 - The release smoke test proves the exact TestPyPI artifact: it downloads the tag's wheel with `pip download --no-deps` using only the TestPyPI index, installs that local wheel while resolving dependencies from PyPI, verifies version/imports, and compares the `direct_url.json` SHA-256 with the downloaded wheel bytes.
 - The Docker image SBOM and the second Trivy gate scan the pushed image by digest (`registry/image@sha256:...`) exposed as the `build` job's `image-digest` output, never a mutable tag.
 - The Syft installer is downloaded to a file and verified against a pinned SHA-256 before execution; the workflow no longer uses an unverified `curl | sh` pipe.

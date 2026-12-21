@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - npm now rejects ambiguous encoded identities, non-SemVer tarball versions and filenames not anchored to the package basename. Metadata documents and every manifest must match the requested package/version identity; legacy nonstandard packages can therefore require a compatibility review.
 - Transformed npm metadata no longer accepts client conditional headers or inherits upstream cache validators, because those validators identify different, unfiltered bytes.
 
+### Changed
+
+- The docs workflow now uses `actions/checkout` v7.0.1, `actions/upload-pages-artifact` v5.0.1 and `actions/deploy-pages` v5.0.1, all pinned to full commit SHAs.
+- The Docker workflow now uses `docker/setup-buildx-action` v4.4.1 and `docker/metadata-action` v6.2.0, also pinned to full commit SHAs.
+- The runtime image now uses Python 3.15.3 with a matching `PYTHONPATH`; a build-time import check prevents broken interpreter/module-path combinations.
+
 ### Fixed
 
 - npm and PyPI upstream redirects are rejected with controlled errors instead of being followed, including metadata prefetch for direct npm tarballs. npm request/response headers now use explicit allowlists, preventing credentials, cookies and redirect targets from crossing the proxy boundary; client compression negotiation is replaced with upstream `Accept-Encoding: identity`.

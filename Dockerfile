@@ -1,5 +1,5 @@
 # Builder stage: compile and install dependencies
-FROM python:3.14-slim AS builder
+FROM python:3.15.3-slim AS builder
 
 WORKDIR /build
 
@@ -11,7 +11,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
 
 
 # Runtime stage: minimal final image
-FROM python:3.14-slim
+FROM python:3.15.3-slim
 
 LABEL org.opencontainers.image.title="pkggate" \
       org.opencontainers.image.description="Self-hosted npm and PyPI package firewall" \
@@ -24,7 +24,7 @@ COPY --from=builder /opt/pkggate /opt/pkggate
 COPY config ./config
 
 ENV PATH=/opt/pkggate/bin:$PATH \
-    PYTHONPATH=/opt/pkggate/lib/python3.14/site-packages \
+    PYTHONPATH=/opt/pkggate/lib/python3.15/site-packages \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PKGGATE_HOST=0.0.0.0 \
@@ -33,6 +33,8 @@ ENV PATH=/opt/pkggate/bin:$PATH \
     PKGGATE_POLICY_FILE=/app/config/policy.yaml \
     PKGGATE_AUDIT_LOG=/app/data/audit.log \
     PKGGATE_MIRROR_DB=/app/data/mirror.db
+
+RUN python -c "import pkggate; print(f'pkggate {pkggate.__version__} import OK')"
 
 RUN useradd -m -u 1000 pkggate \
     && mkdir -p /app/data \
