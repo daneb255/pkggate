@@ -18,7 +18,7 @@ Settings come from environment variables prefixed with `PKGGATE_` and, when pres
 | --- | --- | --- |
 | `PKGGATE_MIRROR_ENABLED` | `true` | Enable the local SQLite OSV mirror. |
 | `PKGGATE_MIRROR_DB` | `mirror.db` | Mirror database path. |
-| `PKGGATE_MIRROR_REFRESH_SECONDS` | `3600` | Full-bundle refresh interval. |
+| `PKGGATE_MIRROR_REFRESH_SECONDS` | `3600` | Full-bundle refresh interval; younger persisted snapshots are served at startup and re-downloaded only once stale. |
 | `PKGGATE_OSV_BUNDLE_NPM` | Public GCS npm `all.zip` URL | npm bundle source. |
 | `PKGGATE_OSV_BUNDLE_PYPI` | Public GCS PyPI `all.zip` URL | PyPI bundle source. |
 | `PKGGATE_LIVE_FALLBACK_ENABLED` | `false` | Query live OSV for clean or unready mirror results. |

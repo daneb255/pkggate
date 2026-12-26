@@ -12,7 +12,7 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO, cast
 
@@ -114,6 +114,8 @@ class OsvMirror:
             raise ValueError("OSV bundle limits must be positive")
         if not math.isfinite(max_compression_ratio) or max_compression_ratio <= 0:
             raise ValueError("max_compression_ratio must be finite and positive")
+        if refresh_interval_seconds <= 0:
+            raise ValueError("refresh_interval_seconds must be positive")
         self._download_max_bytes = download_max_bytes
         self._member_max_bytes = member_max_bytes
         self._max_members = max_members
@@ -126,6 +128,13 @@ class OsvMirror:
         )
         self._db_path = db_path
         self._refresh = refresh_interval_seconds
+        self._refresh_delta = timedelta(seconds=refresh_interval_seconds)
+        # Next due refresh per ecosystem (UTC). An ecosystem absent from this
+        # map is due immediately. start() seeds it from the persisted snapshot
+        # timestamps and refresh() moves it one interval forward per attempt,
+        # so a fresh persisted snapshot is never re-downloaded on restart and
+        # a persistent failure cannot busy-loop the bundle download.
+        self._due: dict[str, datetime] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._pool: queue.Queue[sqlite3.Connection] = queue.Queue(maxsize=pool_size)
@@ -213,7 +222,9 @@ class OsvMirror:
 
         The mirror is fully regenerable from the OSV bundle, so a wipe is
         cheap and avoids serving from a stale layout (e.g. the v1 schema
-        had no ecosystem column).
+        had no ecosystem column). Refresh metadata is dropped together with
+        the snapshots: a leftover ``last_refresh_time`` must never make a
+        wiped (empty) snapshot look fresh at startup.
         """
         try:
             row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
@@ -227,7 +238,7 @@ class OsvMirror:
                 log.info(
                     "mirror schema %s != expected %s — wiping for rebuild", current, _SCHEMA_VERSION
                 )
-            for table in ["mal_exact", "mal_range"]:
+            for table in ["mal_exact", "mal_range", "ecosystem_refresh"]:
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
 
     def _open_reader(self) -> sqlite3.Connection:
@@ -265,8 +276,40 @@ class OsvMirror:
                     self._pool.put(conn)
 
     async def start(self) -> None:
-        """Start the background refresh task. Does an initial refresh first."""
-        await self.refresh()
+        """Start serving and schedule background refreshes.
+
+        An ecosystem whose persisted snapshot is younger than the refresh
+        interval is served from disk immediately instead of re-downloading
+        the full bundle; its background refresh happens once the snapshot
+        becomes stale. Ecosystems without a fresh snapshot are refreshed
+        before serving, as before. Raises only when no ecosystem ends up
+        ready, so the caller can fall back to live intel; a failed refresh
+        of stale ecosystems does not discard servable persisted snapshots.
+        """
+        now = datetime.now(UTC)
+        stale: list[str] = []
+        for ecosystem in self._bundles:
+            last = self._last_refresh_dt(ecosystem)
+            if last is not None and now - last < self._refresh_delta:
+                self._due[ecosystem] = last + self._refresh_delta
+                self._set_ready(ecosystem, True)
+                log.info(
+                    "serving persisted OSV mirror snapshot for %s (refreshed %s)",
+                    ecosystem,
+                    last.isoformat(),
+                )
+            else:
+                stale.append(ecosystem)
+        if stale:
+            try:
+                await self.refresh(stale)
+            except RuntimeError:
+                if not any(self.is_ready(eco) for eco in self._bundles):
+                    raise
+                log.warning(
+                    "initial mirror refresh failed for %s; continuing with persisted snapshots",
+                    ", ".join(stale),
+                )
         self._task = asyncio.create_task(self._loop(), name="osv-mirror-refresh")
 
     async def stop(self) -> None:
@@ -310,28 +353,43 @@ class OsvMirror:
     async def _loop(self) -> None:
         while True:
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=self._refresh)
+                await asyncio.wait_for(self._stop.wait(), timeout=self._seconds_until_due())
             except TimeoutError:
                 pass
             if self._stop.is_set():
                 return
+            due = self._due_ecosystems()
+            if not due:
+                continue
             try:
-                await self.refresh()
+                await self.refresh(due)
             except Exception as exc:
+                # Back off a full interval so a persistent failure cannot
+                # busy-loop the bundle download.
+                now = datetime.now(UTC)
+                for ecosystem in due:
+                    self._due[ecosystem] = now + self._refresh_delta
                 log.error("mirror refresh failed: %s", exc)
 
-    async def refresh(self) -> int:
-        """Replace every configured ecosystem from its full OSV bundle.
+    async def refresh(self, ecosystems: Iterable[str] | None = None) -> int:
+        """Replace the given ecosystems (default: all) from their full OSV bundles.
 
         Successful ecosystems remain usable after a partial failure, but failed
         ecosystems are marked unready so callers can use live intel or fail
         closed instead of trusting an empty or stale snapshot. Only a total
-        failure is raised to trigger the application's live-only fallback.
+        failure of the requested ecosystems is raised to trigger the
+        application's live-only fallback. Every requested ecosystem is
+        scheduled one interval later whether it succeeded or failed.
         """
+        targets = list(self._bundles if ecosystems is None else ecosystems)
+        unknown = [eco for eco in targets if eco not in self._bundles]
+        if unknown:
+            raise ValueError(f"unknown mirror ecosystems: {', '.join(unknown)}")
         total = 0
         failures: list[str] = []
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
-            for ecosystem, url in self._bundles.items():
+            for ecosystem in targets:
+                url = self._bundles[ecosystem]
                 try:
                     log.info("refreshing OSV mirror %s (full bundle)", ecosystem)
                     advisories = await self._refresh_full(s, url, ecosystem)
@@ -353,8 +411,10 @@ class OsvMirror:
                     self._set_ready(ecosystem, False)
                     failures.append(ecosystem)
                     log.error("mirror refresh failed for %s: %s", ecosystem, exc)
+                finally:
+                    self._due[ecosystem] = datetime.now(UTC) + self._refresh_delta
 
-        if failures and len(failures) == len(self._bundles):
+        if failures and len(failures) == len(targets):
             raise RuntimeError(f"mirror refresh failed for: {', '.join(failures)}")
         if failures:
             log.warning(
@@ -415,6 +475,38 @@ class OsvMirror:
                 (ecosystem,),
             ).fetchone()
         return row[0] if row else None
+
+    def _last_refresh_dt(self, ecosystem: str) -> datetime | None:
+        """Persisted refresh timestamp as datetime; unparseable means stale.
+
+        Fail-closed direction: a missing or unreadable timestamp never marks
+        a snapshot fresh, so the ecosystem is refreshed before serving.
+        """
+        raw = self._get_last_refresh_time(ecosystem)
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except TypeError, ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed
+
+    def _seconds_until_due(self) -> float:
+        """Seconds until the earliest ecosystem snapshot becomes stale."""
+        now = datetime.now(UTC)
+        delays = [
+            max(0.0, (self._due.get(eco, now) - now).total_seconds()) for eco in self._bundles
+        ]
+        if not delays:
+            return float(self._refresh)
+        return min(delays)
+
+    def _due_ecosystems(self) -> list[str]:
+        """Ecosystems whose snapshot is stale or was never refreshed."""
+        now = datetime.now(UTC)
+        return [eco for eco in self._bundles if eco not in self._due or self._due[eco] <= now]
 
     def _update_ecosystem(self, ecosystem: str, advisories: Iterable[dict[str, Any]]) -> None:
         """Update or replace advisories for an ecosystem."""

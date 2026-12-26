@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The OSV mirror now serves persisted snapshots younger than `PKGGATE_MIRROR_REFRESH_SECONDS` directly from disk at startup instead of re-downloading the full bundles before listening; missing or stale snapshots are still refreshed before serving, each ecosystem is re-downloaded in the background once its snapshot becomes stale, and a failed startup refresh no longer discards servable persisted snapshots. A schema wipe also clears refresh metadata so a rebuilt snapshot is never mistaken for fresh.
 - The docs workflow now uses `actions/checkout` v7.0.1, `actions/upload-pages-artifact` v5.0.1 and `actions/deploy-pages` v5.0.1, all pinned to full commit SHAs.
 - The Docker workflow now uses `docker/setup-buildx-action` v4.4.1 and `docker/metadata-action` v6.2.0, also pinned to full commit SHAs.
 - The runtime image now uses Python 3.15.3 with a matching `PYTHONPATH`; a build-time import check prevents broken interpreter/module-path combinations.

@@ -4,7 +4,7 @@ pkggate uses [OSV.dev](https://osv.dev/) through a local full-bundle mirror, wit
 
 ## Local mirror
 
-At startup pkggate downloads the npm and PyPI `all.zip` bundles from Google Cloud Storage, extracts `MAL-*` advisories and indexes exact versions and ranges in SQLite. A background task refreshes each full snapshot at `PKGGATE_MIRROR_REFRESH_SECONDS` (default: one hour).
+At startup pkggate downloads the npm and PyPI `all.zip` bundles from Google Cloud Storage, extracts `MAL-*` advisories and indexes exact versions and ranges in SQLite. Snapshots persist in the mirror database: an ecosystem whose persisted snapshot is younger than `PKGGATE_MIRROR_REFRESH_SECONDS` (default: one hour) is served from disk immediately, and a background task re-downloads each full snapshot once it becomes stale. Only missing or stale snapshots are downloaded before the proxy starts serving.
 
 Each refresh **replaces** the ecosystem snapshot. Withdrawn advisories disappear and identical refreshes do not duplicate range rows. The derived schema is rebuilt automatically when its version changes.
 
@@ -23,7 +23,8 @@ Zip parsing and JSON decoding run in a worker thread and stream records through 
 ## Failure and freshness behavior
 
 - If only some bundles fail during initial startup or a later refresh, successful ecosystems remain usable; each failed ecosystem is marked **unready**.
-- Only a total bundle failure during initial startup triggers the live-only fallback.
+- Only a total bundle failure during initial startup triggers the live-only fallback, and only when no persisted snapshot is servable; a failed refresh of stale ecosystems never discards fresh persisted snapshots.
+- A schema wipe clears refresh metadata together with the snapshots, so a rebuilt (empty) snapshot is never mistaken for fresh at startup.
 - An unready ecosystem uses live OSV when a live client is available. Otherwise `fail_closed: true` blocks the lookup and `false` returns an unknown/allow verdict.
 - Invalid range data follows the same degraded path rather than silently reporting clean.
 

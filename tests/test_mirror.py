@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import zipfile
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import aiohttp
@@ -990,3 +990,268 @@ class TestParsingOffload:
         finally:
             await mirror.stop()
             await server.close()
+
+
+def _npm_advisory(pkg: str, version: str, adv_id: str = "MAL-2025-1") -> dict:
+    return {
+        "id": adv_id,
+        "affected": [{"package": {"name": pkg, "ecosystem": "npm"}, "versions": [version]}],
+    }
+
+
+def _set_refresh_timestamp(mirror: OsvMirror, ecosystem: str, value: str) -> None:
+    with mirror._writer_lock:
+        assert mirror._writer is not None
+        mirror._writer.execute(
+            "UPDATE ecosystem_refresh SET last_refresh_time = ? WHERE ecosystem = ?",
+            (value, ecosystem),
+        )
+        mirror._writer.commit()
+
+
+class TestStartupSnapshotReuse:
+    """start() serves fresh persisted snapshots instead of re-downloading."""
+
+    async def test_fresh_persisted_snapshot_is_served_without_download(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+        )
+        m._update_ecosystem("npm", [_npm_advisory("demo", "1.0.0")])
+        calls: list[str] = []
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            return [_npm_advisory("other", "2.0.0", "MAL-2025-2")]
+
+        monkeypatch.setattr(m, "_refresh_full", fake_refresh)
+        try:
+            await m.start()
+            assert calls == []
+            assert m.is_ready("npm") is True
+            verdict = await m.check("npm", "demo", "1.0.0")
+            assert verdict.malicious is True
+            assert verdict.reason == "osv_malicious_advisory"
+            # The persisted snapshot is served, not a downloaded replacement.
+            assert (await m.check("npm", "other", "2.0.0")).malicious is False
+        finally:
+            await m.stop()
+
+    async def test_stale_persisted_snapshot_is_refreshed_at_startup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+            refresh_interval_seconds=3600,
+        )
+        m._update_ecosystem("npm", [_npm_advisory("old-pkg", "1.0.0")])
+        stale = (datetime.now(UTC) - timedelta(seconds=2 * 3600)).isoformat()
+        _set_refresh_timestamp(m, "npm", stale)
+        calls: list[str] = []
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            return [_npm_advisory("new-pkg", "2.0.0", "MAL-2025-2")]
+
+        monkeypatch.setattr(m, "_refresh_full", fake_refresh)
+        try:
+            await m.start()
+            assert calls == ["npm"]
+            assert (await m.check("npm", "new-pkg", "2.0.0")).malicious is True
+            assert (await m.check("npm", "old-pkg", "1.0.0")).malicious is False
+        finally:
+            await m.stop()
+
+    async def test_unparseable_refresh_timestamp_is_treated_as_stale(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+        )
+        m._update_ecosystem("npm", [_npm_advisory("demo", "1.0.0")])
+        _set_refresh_timestamp(m, "npm", "not-a-timestamp")
+        calls: list[str] = []
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            return [_npm_advisory("demo", "1.0.0")]
+
+        monkeypatch.setattr(m, "_refresh_full", fake_refresh)
+        try:
+            await m.start()
+            assert calls == ["npm"]
+        finally:
+            await m.stop()
+
+    async def test_startup_total_failure_without_snapshot_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+        )
+
+        async def fail_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            raise OSError("bundle unavailable")
+
+        monkeypatch.setattr(m, "_refresh_full", fail_refresh)
+        try:
+            with pytest.raises(RuntimeError, match="npm"):
+                await m.start()
+            assert m.is_ready("npm") is False
+        finally:
+            await m.stop()
+
+    async def test_startup_refresh_failure_keeps_fresh_snapshot_servable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={
+                "npm": "https://example.invalid/npm.zip",
+                "PyPI": "https://example.invalid/pypi.zip",
+            },
+        )
+        m._update_ecosystem("npm", [_npm_advisory("demo", "1.0.0")])
+        calls: list[str] = []
+
+        async def fail_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            raise OSError("bundle unavailable")
+
+        monkeypatch.setattr(m, "_refresh_full", fail_refresh)
+        try:
+            # PyPI has no persisted snapshot and fails to refresh; the fresh
+            # npm snapshot must keep the mirror up instead of raising.
+            await m.start()
+            assert calls == ["PyPI"]
+            assert m.is_ready("npm") is True
+            assert m.is_ready("PyPI") is False
+            assert (await m.check("npm", "demo", "1.0.0")).malicious is True
+        finally:
+            await m.stop()
+
+    async def test_background_loop_refreshes_when_snapshot_becomes_stale(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+            refresh_interval_seconds=1,
+        )
+        m._update_ecosystem("npm", [_npm_advisory("demo", "1.0.0")])
+        calls: list[str] = []
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            return [_npm_advisory("demo", "1.0.0")]
+
+        monkeypatch.setattr(m, "_refresh_full", fake_refresh)
+        try:
+            await m.start()
+            assert calls == []
+            for _ in range(100):
+                if calls:
+                    break
+                await asyncio.sleep(0.05)
+            assert calls == ["npm"]
+            assert m.is_ready("npm") is True
+        finally:
+            await m.stop()
+
+    async def test_refresh_subset_leaves_other_ecosystems_untouched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={
+                "npm": "https://example.invalid/npm.zip",
+                "PyPI": "https://example.invalid/pypi.zip",
+            },
+        )
+        calls: list[str] = []
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            return [_npm_advisory("demo", "1.0.0")]
+
+        monkeypatch.setattr(m, "_refresh_full", fake_refresh)
+        try:
+            await m.refresh(["npm"])
+            assert calls == ["npm"]
+            assert m.is_ready("npm") is True
+            assert m.is_ready("PyPI") is False
+            assert m._get_last_refresh_time("PyPI") is None
+        finally:
+            await m.stop()
+
+    async def test_refresh_rejects_unknown_ecosystem(self, tmp_path: Path) -> None:
+        m = OsvMirror(
+            db_path=tmp_path / "mirror.db",
+            bundles={"npm": "https://example.invalid/npm.zip"},
+        )
+        try:
+            with pytest.raises(ValueError, match="unknown mirror ecosystems"):
+                await m.refresh(["nope"])
+        finally:
+            await m.stop()
+
+    async def test_restart_serves_persisted_snapshot_without_network(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = tmp_path / "mirror.db"
+        bundles = {"npm": "https://example.invalid/npm.zip"}
+        first = OsvMirror(db_path=db, bundles=bundles)
+
+        async def fake_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            return [_npm_advisory("demo", "1.0.0")]
+
+        monkeypatch.setattr(first, "_refresh_full", fake_refresh)
+        await first.start()
+        assert first.is_ready("npm") is True
+        await first.stop()
+
+        # Simulate a restart: a new instance on the same database file must
+        # serve the persisted snapshot without downloading again.
+        second = OsvMirror(db_path=db, bundles=bundles)
+        calls: list[str] = []
+
+        async def fail_refresh(session: object, url: str, ecosystem: str) -> list[dict]:
+            calls.append(ecosystem)
+            raise OSError("network must not be used for a fresh snapshot")
+
+        monkeypatch.setattr(second, "_refresh_full", fail_refresh)
+        try:
+            await second.start()
+            assert calls == []
+            assert second.is_ready("npm") is True
+            assert (await second.check("npm", "demo", "1.0.0")).malicious is True
+        finally:
+            await second.stop()
+
+    def test_schema_wipe_clears_refresh_metadata(self, tmp_path: Path) -> None:
+        db = tmp_path / "mirror.db"
+        m = OsvMirror(db_path=db, bundles={"npm": "https://example.invalid/npm.zip"})
+        m._update_ecosystem("npm", [_npm_advisory("demo", "1.0.0")])
+        asyncio.run(m.stop())
+
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute("UPDATE meta SET value = '0' WHERE key = 'schema_version'")
+            conn.commit()
+        finally:
+            conn.close()
+
+        wiped = OsvMirror(db_path=db, bundles={"npm": "https://example.invalid/npm.zip"})
+        try:
+            # A wiped snapshot must never look fresh: no timestamp, no rows.
+            assert wiped._get_last_refresh_time("npm") is None
+            with wiped._borrow() as read:
+                count = read.execute("SELECT COUNT(*) FROM mal_exact").fetchone()[0]
+            assert count == 0
+        finally:
+            asyncio.run(wiped.stop())
